@@ -78,7 +78,7 @@ The conformation tensor evolves according to:
 =
 -\frac{1}{\lambda}
 \left[
-f(\operatorname{tr}\mathbf{C})\mathbf{C}
+f(\mathrm{tr}\mathbf{C})\mathbf{C}
 -
 \mathbf{I}
 \right]
@@ -91,7 +91,7 @@ The extra polymeric stress is:
 =
 \frac{\eta_p}{\lambda}
 \left[
-f(\operatorname{tr}\mathbf{C})\mathbf{C}
+f(\mathrm{tr}\mathbf{C})\mathbf{C}
 -
 \mathbf{I}
 \right]
@@ -100,10 +100,10 @@ f(\operatorname{tr}\mathbf{C})\mathbf{C}
 The Peterlin function is defined as:
 
 ```math
-f(\operatorname{tr}\mathbf{C})
+f(\mathrm{tr}\mathbf{C})
 =
 \frac{L^2-3}
-{L^2-\operatorname{tr}(\mathbf{C})}
+{L^2-\mathrm{tr}(\mathbf{C})}
 ```
 
 where:
@@ -112,7 +112,7 @@ where:
 - $\eta_p$ is the polymer contribution to the zero-shear viscosity.
 - $L$ is the finite extensibility parameter.
 - $\mathbf{I}$ is the identity tensor.
-- $\operatorname{tr}(\mathbf{C})$ is the trace of the conformation tensor.
+- $\mathrm{tr}(\mathbf{C})$ is the trace of the conformation tensor.
 
 The equilibrium configuration satisfies:
 
@@ -123,7 +123,7 @@ The equilibrium configuration satisfies:
 Consequently:
 
 ```math
-f(\operatorname{tr}\mathbf{C}_{eq})=1
+f(\mathrm{tr}\mathbf{C}_{eq})=1
 ```
 
 and the polymer stress vanishes at equilibrium.
@@ -131,7 +131,7 @@ and the polymer stress vanishes at equilibrium.
 Finite extensibility requires:
 
 ```math
-\operatorname{tr}(\mathbf{C})<L^2
+\mathrm{tr}(\mathbf{C})<L^2
 ```
 
 Unlike the Oldroyd-B model, FENE-P incorporates nonlinear spring stiffening as the polymer approaches its maximum extension.
@@ -147,7 +147,7 @@ L^2 \rightarrow \infty
 such that:
 
 ```math
-f(\operatorname{tr}\mathbf{C}) \rightarrow 1
+f(\mathrm{tr}\mathbf{C}) \rightarrow 1
 ```
 
 The conformation equation reduces to:
@@ -240,7 +240,7 @@ Following the velocity-gradient decomposition used in log-conformation methods, 
 \left[
 \mathbf{C}^{-1}
 -
-f(\operatorname{tr}\mathbf{C})\mathbf{I}
+f(\mathrm{tr}\mathbf{C})\mathbf{I}
 \right]
 ```
 
