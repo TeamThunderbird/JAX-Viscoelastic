@@ -76,6 +76,34 @@ The numerical solution is compared against the analytical profiles of:
 - Streamwise conformation component \(c_{11}(y)\)
 - Shear conformation component \(c_{12}(y)\)
 
+
+## Reference Figures and Equations
+
+### Richter, Iaccarino & Shaqfeh (2010)
+
+[Original Paper](https://doi.org/10.1017/S0022112009994083)
+
+**Section 3.1 — Fully Developed Channel Flow**
+
+**Analytical Equations:**
+- Eqs. (3.1)–(3.3): Polymeric stress components.
+- Eqs. (3.4)–(3.5): Conformation tensor components.
+- Eqs. (3.6)–(3.10): Analytical velocity profile and auxiliary functions.
+
+**Reference Figure — Figure 3:**
+- Fig. 3(a): Streamwise conformation component, c11.
+- Fig. 3(b): Shear conformation component, c12.
+- Fig. 3(c): Streamwise velocity profile, u(y).
+
+**Benchmark parameters:** Re = 100, Wi = 1, L² = 10000, β = 0.9.
+
+### Cruz, Pinho & Oliveira (2005)
+
+[Original Paper](https://doi.org/10.1016/j.jnnfm.2005.08.013)
+
+Original analytical solutions for fully developed viscoelastic channel flow with a Newtonian solvent contribution.
+
+
 ## Computational Domain and Mesh
 
 The computational domain is a two-dimensional channel of height \(2H\), with the centerline at \(y=0\).
