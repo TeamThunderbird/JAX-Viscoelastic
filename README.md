@@ -63,29 +63,34 @@ The reference study by Richter, Iaccarino, and Shaqfeh (2010) provides a basis f
 
 ---
 
-## Verification and Validation
 
-Numerical verification and benchmark validation are ongoing.
+# Verification and Validation
 
-The verification program focuses on:
+This directory contains the verification and validation cases for JAX-Viscoelastic, including analytical solutions, established literature benchmarks, and numerical convergence studies.
 
-- Discrete operator consistency and conservation properties.
-- Momentum–pressure coupling and continuity residuals.
-- Constitutive-model consistency and polymer relaxation.
-- Temporal and spatial convergence.
-- Linear solver convergence and numerical stability.
-- Performance and computational scaling.
+## Validation Cases
 
-### Literature Benchmarks
-
-The following studies provide reference formulations and results for verification and validation:
-
-| Benchmark | Reference | Status |
+| Case | Description | Reference |
 |---|---|---|
-| FENE-P steady shear rheology | Yamani & McKinley (2023) | Planned |
-| Three-dimensional cylinder flow, Re = 100 | Richter et al. (2010) | Planned |
-| Three-dimensional cylinder flow, Re = 300 | Richter et al. (2010) | Planned |
-| High-Weissenberg-number log-conformation flow | Zhang et al. (2017) | Planned |
+| [2D Poiseuille Flow](01_poiseuille_2d/) | Analytical velocity and polymer stress profiles | Analytical solution |
+| [4:1 Planar Contraction](02_planar_contraction_4to1/) | Viscoelastic flow through a sudden contraction | Alves et al. (2003) |
+| [2D Lid-Driven Cavity](03_lid_driven_cavity_2d/) | Viscoelastic cavity flow and recirculation | Sousa et al. (2016) |
+| [Cylinder Mesh Convergence](04_cylinder_mesh_convergence/) | Spatial convergence of viscoelastic cylinder flow | Mesh refinement study |
+| [Newtonian Cylinder Flow](05_newtonian_cylinder/) | Von Karman vortex street, drag and vortex shedding frequency | Classical Newtonian benchmark |
+| [Oliveira Cylinder Benchmark](06_oliveira_cylinder/) | Confined viscoelastic cylinder flow and drag coefficient | Alves, Pinho & Oliveira (2001) |
+
+## Results
+
+Each case will include, where applicable:
+
+- Simulation setup and physical parameters
+- Mesh and numerical resolution
+- Velocity, pressure and polymer stress visualizations
+- Quantitative comparisons with analytical or published results
+- Spatial and temporal convergence studies
+
+Results and figures will be added as validation is completed.
+
 
 ### Convergence Studies
 
