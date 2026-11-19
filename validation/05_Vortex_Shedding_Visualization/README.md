@@ -17,37 +17,37 @@ unsteady flow separation, inertial instabilities and vortex shedding.
 
 ### Velocity Magnitude
 
-![Velocity](Newtonian_velocity.png)
+![Velocity](figures/Newtonian_velocity.png)
 
 ### Pressure
 
-![Pressure](Newtonian_pressure.png)
+![Pressure](figures/Newtonian_pressure.png)
 
 ### Vorticity
 
-![Vorticity](Newtonian_vorticity.png)
+![Vorticity](figures/Newtonian_vorticity.png)
 
 ### Q-Criterion
 
-![Q-Criterion](Newtonian_Q.png)
+![Q-Criterion](figures/Newtonian_Q.png)
 
 ## Viscoelastic Flow (Re = 100, Wi = 10)
 
 ### Velocity Magnitude
 
-![Velocity](Viscoelastic_velocity.png)
+![Velocity](figures/Viscoelastic_velocity.png)
 
 ### Pressure
 
-![Pressure](Viscoelastic_pressure.png)
+![Pressure](figures/Viscoelastic_pressure.png)
 
 ### Vorticity
 
-![Vorticity](Viscoelastic_vorticity.png)
+![Vorticity](figures/Viscoelastic_vorticity.png)
 
 ### Q-Criterion
 
-![Q-Criterion](Viscoelastic_Q.png)
+![Q-Criterion](figures/Viscoelastic_Q.png)
 
 ### Polymer Stretching
 
@@ -55,7 +55,7 @@ The trace of the conformation tensor provides a measure of
 polymer stretching and illustrates its spatial distribution
 around the cylinder and throughout the unsteady wake.
 
-![Polymer Stretching](Viscoelastic_traceA.png)
+![Polymer Stretching](figures/Viscoelastic_traceA.png)
 
 ## Remarks
 
