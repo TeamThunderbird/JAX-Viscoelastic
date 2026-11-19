@@ -54,14 +54,34 @@ The reference study by Richter, Iaccarino, and Shaqfeh (2010) provides a basis f
 
 *Figure 2: Polymer conformation and stress distribution. Visualization pending.*
 
-**Transient Wake Dynamics**
+### Transient Wake Dynamics
 
-<!-- TODO: Add an animated GIF of the cylinder wake here. -->
-<!-- Example: ![Wake dynamics](examples/images/cylinder_wake.gif) -->
+Comparison of Newtonian and FENE-P viscoelastic flow past a
+circular cylinder at Re = 100, illustrating the influence of
+polymer elasticity on vortex shedding and wake evolution.
 
-*Figure 3: Transient wake evolution and vortex shedding. Animation pending.*
+#### Vorticity Evolution
 
----
+| Newtonian | Viscoelastic (FENE-P) |
+| :---: | :---: |
+| ![Newtonian vorticity](examples/videos/newtonian_vorticity.gif) | ![Viscoelastic vorticity](examples/videos/viscoelastic_vorticity.gif) |
+| Re = 100 | Re = 100, Wi = 10 |
+
+#### Q-Criterion Evolution
+
+| Newtonian | Viscoelastic (FENE-P) |
+| :---: | :---: |
+| ![Newtonian Q-criterion](examples/videos/newtonian_qcriterion.gif) | ![Viscoelastic Q-criterion](examples/videos/viscoelastic_qcriterion.gif) |
+| Re = 100 | Re = 100, Wi = 10 |
+
+All simulations were performed using JAX-Viscoelastic,
+with flow-field visualization in ParaView.
+
+| Full-resolution videos | Newtonian | Viscoelastic |
+|---|---|---|
+| Vorticity | [MP4](examples/videos/newtonian_vorticity.mp4) | [MP4](examples/videos/viscoelastic_vorticity.mp4) |
+| Q-criterion | [MP4](examples/videos/newtonian_qcriterion.mp4) | [MP4](examples/videos/viscoelastic_qcriterion.mp4) |
+
 
 
 # Verification and Validation
