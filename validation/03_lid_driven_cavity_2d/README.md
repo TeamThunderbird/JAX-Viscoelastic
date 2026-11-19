@@ -1,4 +1,3 @@
-
 # 2D Oldroyd-B Lid-Driven Cavity Flow
 
 ## Overview
@@ -25,13 +24,17 @@ The computational domain is a two-dimensional square cavity with width and heigh
 |---|---|
 | Domain | 1 × 1 |
 | Aspect ratio, H/L | 1 |
-| Reynolds number, Re | Creeping-flow limit |
-| Deborah number, De | 0.5, 1.0 |
-| Weissenberg number, Wi | 0.5, 1.0 |
+| Flow regime | Creeping flow |
+| Deborah number, De | 1.0 |
+| Weissenberg number, Wi | 1.0 |
 | Solvent viscosity ratio, β | 0.5 |
-| Constitutive model | Oldroyd-B |
+| Extensibility parameter, L | 10⁸ |
+| Constitutive model | Oldroyd-B limit |
+| Momentum convection | Disabled |
+| Artificial polymer diffusion | None |
+| Lid regularization | R1 |
 
-For the square cavity, De = Wi when the same characteristic lid velocity and cavity length are used.
+Transient momentum inertia is retained during time integration, while nonlinear momentum convection is omitted.
 
 ## Boundary Conditions
 
@@ -57,29 +60,55 @@ v(x,1) = 0
 
 The velocity smoothly approaches zero at both upper corners, avoiding the discontinuity associated with a uniform lid velocity.
 
-## Mesh Details
+## Numerical Method
 
-| Parameter | Value |
-|---|---|
-| Mesh type | Unstructured |
-| Number of cells | TBD |
-| Number of faces | TBD |
-| Minimum cell spacing | TBD |
+- Cell-centred finite volume discretization on an unstructured mesh
+- Quadratic weighted least-squares reconstruction
+- Second-order ARS(2,2,2) IMEX Runge–Kutta time integration
+- Ham–Iaccarino pressure–velocity coupling
+- Oliveira momentum interpolation
+- Log-conformation formulation
+- Implicit constitutive integration
+- GPU-accelerated algebraic multigrid preconditioning
 
-## Reference Comparisons
+## Validation Results
 
-**Sousa et al. (2016), Table 4**
+The numerical results are compared against the M3 mesh results reported by Sousa et al. (2016), Table 4, for De = 1.0, β = 0.5 and R1 lid regularization.
 
-Steady Oldroyd-B results for a square cavity with R1 lid regularization and β = 0.5, at De = 0.5 and 1.0.
+| Quantity | Sousa et al. (2016) | JAX-Viscoelastic | Relative Error |
+|---|---:|---:|---:|
+| Minimum stream function | −0.06194646 | −0.0618784 | 0.110% |
+| Vortex centre, x | 0.43383522 | 0.433 | 0.193% |
+| Vortex centre, y | 0.81803401 | 0.821 | 0.362% |
+| Peak ln(τₓₓ*) along x = 0.5 | 7.20997426 | 7.22 | 0.139% |
 
-The quantities of interest are:
+All four benchmark quantities agree with the reference M3 solution to within 0.4%.
 
-- Minimum normalized stream function
-- Primary vortex centre coordinates
-- Maximum streamwise polymeric normal stress
+## Flow Visualization
 
-**Sousa et al. (2016), Figure 2**
+### Velocity Magnitude
 
-R1 lid-velocity profile used to prescribe the moving-wall boundary condition.
+<p align="center">
+  <img src="figures/LidDrivenCavity_velocity.png" width="75%">
+</p>
 
-The validation is restricted to the above Oldroyd-B benchmark configurations.
+### Pressure Field
+
+<p align="center">
+  <img src="figures/LidDrivenCavity_pressure.png" width="75%">
+</p>
+
+### Streamlines
+
+<p align="center">
+  <img src="figures/LidDrivenCavity_streamlines.png" width="75%">
+</p>
+
+## Conclusions
+
+JAX-Viscoelastic accurately reproduces the primary vortex strength,
+vortex centre location and peak streamwise polymeric normal stress
+of the Oldroyd-B lid-driven cavity benchmark at De = 1.
+
+The results demonstrate the solver's ability to capture confined
+viscoelastic recirculating flows without artificial polymer diffusion.
