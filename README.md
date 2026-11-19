@@ -64,14 +64,14 @@ shedding and wake dynamics.
 
 | Newtonian | Viscoelastic (FENE-P) |
 | :---: | :---: |
-| ![](examples/videos/newtonian_vorticity.gif) | ![](examples/videos/viscoelastic_vorticity.gif) |
+| ![](videos/newtonian_vorticity.gif) | ![](videos/viscoelastic_vorticity.gif) |
 | Re = 100 | Re = 100, Wi = 10 |
 
 #### Q-Criterion Evolution
 
 | Newtonian | Viscoelastic (FENE-P) |
 | :---: | :---: |
-| ![](examples/videos/newtonian_qcriterion.gif) | ![](examples/videos/viscoelastic_qcriterion.gif) |
+| ![](videos/newtonian_qcriterion.gif) | ![](videos/viscoelastic_qcriterion.gif) |
 | Re = 100 | Re = 100, Wi = 10 |
 
 Simulated using JAX-Viscoelastic and visualized in ParaView.
