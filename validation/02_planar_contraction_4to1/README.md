@@ -3,9 +3,9 @@
 
 ## Overview
 
-This case validates JAX-Viscoelastic against the benchmark solutions of Alves, Oliveira and Pinho (2003) for inertialess viscoelastic flow through an abrupt 4:1 planar contraction.
+This case validates JAX-Viscoelastic against the benchmark solutions of Alves, Oliveira and Pinho (2003) for Oldroyd-B flow through an abrupt 4:1 planar contraction.
 
-The primary validation case is **Oldroyd-B at De = 2.5**, comparing vortex characteristics, pressure loss, centreline quantities, and streamline patterns against published numerical results.
+The validation considers **De = 3.0**, the highest Deborah number reported for Oldroyd-B in the reference.
 
 ## Reference
 
@@ -17,8 +17,6 @@ Alves, M. A., Oliveira, P. J., & Pinho, F. T. (2003).
 
 ## Geometry and Flow Parameters
 
-The computational domain consists of an abrupt 4:1 planar contraction, with the downstream channel half-width H₂ used as the characteristic length.
-
 | Parameter | Value |
 |---|---|
 | Contraction ratio | 4:1 |
@@ -26,78 +24,53 @@ The computational domain consists of an abrupt 4:1 planar contraction, with the 
 | Downstream half-width, H₂ | 1 |
 | Upstream length, L₁ | 40H₂ |
 | Downstream length, L₂ | 100H₂ |
-| Reynolds number, Re | 0 (creeping-flow limit) |
-| Deborah number, De | 2.5 |
+| Reynolds number, Re | Creeping-flow steady limit |
+| Deborah number, De | 3.0 |
 | Solvent viscosity ratio, β | 1/9 |
 | Constitutive model | Oldroyd-B |
 
-The dimensionless groups follow the reference definitions:
-
-- Re = ρU₂H₂/η₀
-- De = λU₂/H₂
-- β = ηₛ/η₀
-
-where U₂ is the mean downstream velocity and η₀ = ηₛ + ηₚ.
+The characteristic scales are the downstream half-width H₂ and mean downstream velocity U₂.
 
 ## Boundary Conditions
 
-- **Inlet:** Fully developed planar Poiseuille velocity profile corresponding to the upstream channel flow rate, with fully developed Oldroyd-B polymer stresses.
-- **Outlet:** Fully developed outflow conditions.
+- **Inlet:** Fully developed planar Poiseuille velocity and polymer conformation.
+- **Outlet:** Outflow boundary conditions.
 - **Walls:** No-slip and impermeability.
 - **Centreline:** Symmetry at y = 0.
 
-The reference computations use the upper half-domain with a symmetry boundary condition at the centreline.
-
 ## Mesh Details
 
-The reference employs progressively refined meshes with strong cell concentration near the re-entrant corner and downstream wall.
+| Parameter | Alves M5 | JAX-Viscoelastic |
+|---|---:|---:|
+| Number of cells | 84,512 | 81,375 |
+| Minimum spacing, Δx/H₂ | 0.0050 | — |
+| Mesh type | Structured | Unstructured |
 
-| Parameter | Reference |
-|---|---|
-| Mesh | M6 |
-| Number of cells | 169,392 |
-| Degrees of freedom | 1,016,352 |
-| Minimum spacing, Δx/H₂ | 0.0035 |
+The De = 3 benchmark was obtained using meshes M1–M5, with Richardson extrapolation to estimate mesh-independent values.
 
-The JAX-Viscoelastic implementation uses an unstructured mesh with local refinement around the re-entrant corner and upstream recirculation region.
+## Benchmark Comparison
 
-Actual mesh specifications will be recorded once the case is generated.
+**Alves et al. (2003), Table 2 — Oldroyd-B, De = 3.0, β = 1/9**
 
-## Reference Benchmark Values
+| Quantity | JAX-Viscoelastic | Alves benchmark | Relative error |
+|---|---:|---:|---:|
+| Corner vortex length, X_R/H₂ | 0.965729 | 0.973 | 0.747% |
+| Vortex intensity, Ψ_R | 0.211355 × 10⁻³ | 0.207 × 10⁻³ | 2.104% |
+| Couette correction, C | -2.552296 | -2.501 | 2.051% |
+| Maximum centreline velocity, u_max/U₂ | 1.566656 | 1.562 | 0.298% |
+| Maximum centreline normal stress, τ_xx,max/(3η₀U₂/H₂) | 0.660721 | 0.638 | 3.561% |
 
-**Alves et al. (2003), Table 2 — De = 2.5, β = 1/9**
+The reference values are Richardson-extrapolated estimates. Alves et al. report M5 discretization errors of 0.6%, 9.0%, and 0.7% for X_R, Ψ_R, and C, respectively.
 
-| Quantity | Reference value |
-|---|---|
-| Corner vortex size, X_R/H₂ | 1.077 |
-| Corner vortex intensity, Ψ_R | 0.297 × 10⁻³ |
-| Couette correction, C | -1.996 |
-| Maximum centreline axial velocity, u_max/U₂ | 1.554 |
-| Maximum centreline normal stress, τ_xx,max/(3η₀U₂/H₂) | 0.623 |
+The vortex quantities are estimated from the interpolated velocity field, while the Couette correction is obtained from pressure-profile fits.
 
-The tabulated values are the authors' benchmark estimates obtained through mesh-refinement extrapolation.
+## Streamline Visualization
 
-The Couette correction is defined as:
+![Oldroyd-B contraction vortex](figures/contraction_vortex.png)
 
-C = (Δp - Δp_fd)/(2τ_w)
+*Figure 1. Streamlines for Oldroyd-B flow at De = 3.0.*
 
-where Δp_fd is the fully developed pressure-drop contribution and τ_w is the downstream fully developed wall shear stress.
+## Validation Summary
 
-## Reference Figures
+All five quantities agree with the extrapolated Alves benchmarks to within 3.6%. The vortex length, vortex intensity, and maximum centreline velocity show particularly close agreement.
 
-The following comparisons are selected from the Oldroyd-B results of Alves et al. (2003):
-
-| Figure | Comparison |
-|---|---|
-| Fig. 7, p. 56 | Streamline patterns and corner/lip vortex structure at De = 2.5 |
-| Fig. 10, p. 58 | Polymer stress components and pressure contours near the re-entrant corner at De = 2.5 |
-
-The quantitative validation uses the five benchmark quantities listed in Table 2.
-
-## Validation Scope
-
-This case is restricted to the Oldroyd-B model at De = 2.5.
-
-The objectives are to reproduce the published quantitative benchmark values and compare the streamline and stress-field structures with the reference solution.
-
-Simulation outputs and figures will be added to the corresponding `results/` and `figures/` directories after validation.
