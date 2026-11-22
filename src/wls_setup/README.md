@@ -45,7 +45,7 @@ Neighbour values are cell-centre samples. Insufficient numerical rank raises an 
 
 ## QR factorisation
 
-Let $A$ contain the polynomial rows, $D=\operatorname{diag}(w_n)$, and $S$ contain the column norms of $DA$:
+Let $A$ contain the polynomial rows, $D=\mathrm{diag}(w_n)$, and $S$ contain the column norms of $DA$:
 
 $$
 DA S^{-1}=QR,\qquad B=R^{-T}S^{-1},\qquad
@@ -78,7 +78,7 @@ Split pieces sharing a parent face, physical tag and constraint type are combine
 Normalise the transformed constraint rows and factor them:
 
 $$
-W=CB^T,\qquad S_b=\operatorname{diag}(\|W_i\|_2),\qquad
+W=CB^T,\qquad S_b=\mathrm{diag}(\|W_i\|_2),\qquad
 (S_b^{-1}W)^T=Q_cR_c.
 $$
 
