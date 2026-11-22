@@ -1,97 +1,106 @@
-# Quadratic weighted least squares
+# Quadratic weighted least-squares reconstruction
 
-`build_wls` constructs a quadratic fit from neighbouring cell values and boundary constraints.
+`build_wls` prepares a local quadratic polynomial for each cell. The polynomial describes how a field changes around the cell centre, using neighbouring values and the prescribed boundary conditions.
 
-## Local polynomial
+## 1. Describe the local variation
 
-Scale distances from each cell centre using its volume:
-
-$$
-h_c=V_c^{1/3},\qquad \mathbf r=(\mathbf x-\mathbf x_c)/h_c.
-$$
-
-The reconstructed polynomial is:
+For a field such as velocity, pressure or log-conformation, use a quadratic expansion:
 
 $$
-p_c(\mathbf x)=\phi_c+\mathbf b(\mathbf r)\mathbf a_c,
+\phi(\mathbf{x}_c+\Delta\mathbf{x})\approx
+\phi_c+\nabla\phi_c\cdot\Delta\mathbf{x}
++\frac12\Delta\mathbf{x}^{T}H_c\Delta\mathbf{x}.
 $$
 
-$$
-\mathbf b=[r_x,r_y,r_z,\tfrac12r_x^2,\tfrac12r_y^2,\tfrac12r_z^2,r_xr_y,r_xr_z,r_yr_z].
-$$
+- $\phi_c$ is the value at the cell centre $\mathbf{x}_c$.
+- $\Delta\mathbf{x}$ is the displacement from that centre.
+- $\nabla\phi_c$ is the gradient: the local slope.
+- $H_c$ is the Hessian: the second derivatives describing curvature.
 
-The first three coefficients represent the gradient multiplied by $h_c$. The remaining six represent the symmetric Hessian multiplied by $h_c^2$. In pseudo-2D, only x, y, xx, yy and xy are fitted.
+The cell value is fixed. The fit determines the slope and curvature.
 
-## Weighted fit
+In 3D there are three gradient components and six independent Hessian components. In pseudo-2D, only the x and y slopes and the xx, yy and xy curvature terms are fitted.
 
-Start with two neighbour rings and expand as needed for numerical rank and sample count. Periodic neighbours use translated positions.
+## 2. Choose neighbouring cells
 
-For each sample, define:
+Start with two rings of connected neighbours. Expand the stencil if more samples or independent directions are needed. Periodic neighbours are evaluated at their translated positions.
 
-$$
-\delta\phi_n=\phi_n-\phi_c,\qquad
-w_n=\frac{1}{\max(\|\mathbf r_n\|,10^{-10})}.
-$$
+The neighbour positions must contain enough information to distinguish all fitted terms. If they do not, the code raises an error rather than silently reducing the polynomial order.
 
-Solve the boundary-constrained least-squares problem:
+## 3. Fit the neighbour values
 
-$$
-\min_{\mathbf a_c}\sum_n w_n^2
-\left[\mathbf b(\mathbf r_n)\mathbf a_c-\delta\phi_n\right]^2,
-\qquad C\mathbf a_c=\mathbf d.
-$$
-
-Neighbour values are cell-centre samples. Insufficient numerical rank raises an error.
-
-## QR factorisation
-
-Let $A$ contain the polynomial rows, $D=\mathrm{diag}(w_n)$, and $S$ contain the column norms of $DA$:
+Choose the slope and curvature that minimise the weighted squared differences between the polynomial and the neighbouring cell values:
 
 $$
-DA S^{-1}=QR,\qquad B=R^{-T}S^{-1},\qquad
-\mathbf z=Q^T D\,\delta\boldsymbol\phi.
+\min\sum_{\text{neighbours}}w^2
+\left(\text{predicted value}-\text{neighbour value}\right)^2.
 $$
 
-Without boundary constraints, $\mathbf a_c=B^T\mathbf z$. `quadratic_factor` stores $B$; `sample_weights` stores the active entries $w_nQ_{nj}$. The fit uses QR rather than normal equations.
-
-## Boundary constraints
-
-**Dirichlet:** impose the prescribed face-average value. With face covariance $\Sigma_f$ and reconstructed Hessian $H_c$:
+Closer neighbours receive more weight. The code first scales distances by the local cell length:
 
 $$
-\langle p_c\rangle_f=p_c(\mathbf x_f)+\tfrac12 H_c:\Sigma_f=\phi_{bc,f}.
+h=V^{1/3},\qquad
+\text{scaled distance}=\frac{\|\Delta\mathbf{x}\|}{h},\qquad
+w=\frac{1}{\max(\text{scaled distance},10^{-10})}.
 $$
 
-This supplies a row of $C$ with right-hand side $\phi_{bc,f}-\phi_c$.
+Here $V$ is the cell volume. Scaling keeps the polynomial terms better conditioned; the physical gradient and Hessian correspond to division of the fitted scaled coefficients by $h$ and $h^2$ respectively.
 
-**Neumann:** impose the prescribed normal derivative:
+## 4. Enforce the boundary conditions
 
-$$
-(\mathbf n_f\cdot\nabla_r\mathbf b)\mathbf a_c
-=h_c\left(\frac{\partial\phi}{\partial n}\right)_{bc,f}.
-$$
+Boundary conditions are imposed as constraints on the same polynomial, rather than treated as approximate neighbour samples.
 
-Split pieces sharing a parent face, physical tag and constraint type are combined using face-area weights. Pseudo-2D cap rows are skipped because the polynomial has zero z derivative. Overlapping masks or dependent constraints raise errors.
-
-## Constrained coefficient map
-
-Normalise the transformed constraint rows and factor them:
+**Prescribed value — Dirichlet:** the polynomial's face-average value must equal the prescribed boundary value.
 
 $$
-W=CB^T,\qquad S_b=\mathrm{diag}(\|W_i\|_2),\qquad
-(S_b^{-1}W)^T=Q_cR_c.
+\text{average reconstructed value on the face}
+=\text{prescribed value}.
 $$
 
-Split $Q_c$ into constrained columns $Q_b$ and free columns $Q_f$. Let $R_b$ be the square constrained block of $R_c$:
+A quadratic varies across a face, so its average includes a curvature contribution:
 
 $$
-P=B^TQ_fQ_f^T,\qquad T=B^TQ_bR_b^{-T}S_b^{-1},
+\text{face average}=\text{value at face centroid}
++\frac12 H_c:\Sigma_f.
 $$
 
+$\Sigma_f$ is the face covariance: its second spatial moment about the face centroid. The colon means summing the products of matching matrix entries.
+
+**Prescribed normal derivative — Neumann:** the slope in the outward normal direction must equal the prescribed derivative.
+
 $$
-\boxed{\mathbf a_c=P\mathbf z+T\mathbf d.}
+\mathbf{n}\cdot\nabla\phi
+=\left(\frac{\partial\phi}{\partial n}\right)_{bc}.
 $$
 
-`inverse` stores $P$; `lifting` stores the boundary contribution $T$ distributed over the face slots. Without constraints, $P=B^T$ and $T=0$.
+$\mathbf{n}$ is the outward unit normal. In the scaled polynomial, the prescribed derivative is multiplied by $h$.
 
-The pressure, velocity and polymer masks produce `q_pressure`, `q_velocity` and `q_polymer`. `q_internal` has no boundary constraints; `q_tau` aliases `q_polymer`.
+Pieces of the same parent face, physical tag and constraint type are combined using face-area weights. Pseudo-2D cap constraints are omitted because the fitted polynomial already has zero z derivative. Overlapping or dependent boundary constraints raise an error.
+
+## 5. Solve using QR factorisation
+
+The weighted polynomial matrix is column-scaled and factored using QR. QR separates independent directions in the fit and allows its coefficients to be obtained with triangular solves, without forming normal equations.
+
+A second QR factorisation separates the directions fixed by boundary conditions from those still determined by neighbouring cells. The resulting coefficient calculation has two contributions:
+
+```text
+polynomial coefficients = contribution from neighbouring values
+                        + contribution from prescribed boundary data
+```
+
+The code stores these maps as `inverse` and `lifting`. Despite its name, `inverse` is the coefficient map for the free fit, not a directly inverted normal matrix. The geometry factors are computed once for each field's boundary masks.
+
+## Stored data
+
+| Name | Meaning |
+|---|---|
+| `q_ids` | Neighbour cell indices |
+| `q_bf` | Boundary face indices |
+| `q_ai` | Weighted samples transformed by QR |
+| `q_h` | Local cell lengths |
+| `q_rO`, `q_rN` | Face displacements from owner and neighbour centres, including periodic images |
+| `q_pressure` | Fit using the pressure boundary masks |
+| `q_velocity` | Fits using the velocity component masks |
+| `q_polymer` | Fit using the log-conformation masks |
+| `q_internal` | Fit without boundary constraints |
+| `q_tau` | The same fit as `q_polymer`; their boundary masks must match |
