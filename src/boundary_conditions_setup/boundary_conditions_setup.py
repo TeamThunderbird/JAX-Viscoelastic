@@ -10,6 +10,7 @@ def build_boundaries(
     face_centroids, face_entries, inlet_faces, is_connected,
     lid_faces, normals_oriented_unit, outlet_faces, periodic_faces,
     points, slip_faces, symmetry_faces, wall_faces,
+    *, DEVELOPED_POLYMER_INLET=False,
 ):
     slip_faces = slip_faces & ~periodic_faces
     symmetry_faces = symmetry_faces & ~periodic_faces
@@ -102,11 +103,14 @@ def build_boundaries(
 
     u_bc, v_bc, w_bc = velocity_bcs()
 
-    shear_inlet = -3.0*Uin*(face_centroids[:,1] - centre_y)/H1**2
-    shear_inlet = jnp.where(inlet_open, Wi*shear_inlet, 0.0)
+    # Relaxed incoming polymer by default; optionally use the developed channel tensor.
+    shear_inlet = jnp.zeros(Nfaces)
     A_bc = jnp.broadcast_to(jnp.eye(3), (Nfaces, 3, 3))
-    A_bc = A_bc.at[:,0,0].set(1.0 + 2.0*shear_inlet**2)
-    A_bc = A_bc.at[:,0,1].set(shear_inlet).at[:,1,0].set(shear_inlet)
+    if DEVELOPED_POLYMER_INLET:
+        shear_inlet = -3.0*Uin*(face_centroids[:,1] - centre_y)/H1**2
+        shear_inlet = jnp.where(inlet_open, Wi*shear_inlet, 0.0)
+        A_bc = A_bc.at[:,0,0].set(1.0 + 2.0*shear_inlet**2)
+        A_bc = A_bc.at[:,0,1].set(shear_inlet).at[:,1,0].set(shear_inlet)
     # Derive log-conformation from the same A_bc so material BCs stay consistent.
     eig_bc, R_bc = jnp.linalg.eigh(A_bc)
     psi_bc = jnp.einsum('fik,fk,fjk->fij', R_bc, jnp.log(eig_bc), R_bc).reshape(Nfaces, 9)
