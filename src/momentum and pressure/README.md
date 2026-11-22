@@ -1,125 +1,213 @@
-# Momentum and pressure
+# Momentum, pressure and ARS222
 
-`momentum.py` contains momentum prediction, Oliveira face momentum, Ham pressure correction, pressure recovery and their linear solves. The timestepper supplies stage histories and stage sizes.
+The equations below use the function and variable names in the code. Repeated `mesh_data=mesh_data` arguments are omitted for readability.
 
-## Momentum terms
+## Explicit and implicit terms
 
-`explicitMomentum` evaluates polymer force, optional momentum advection and imposed forcing:
+| Term | Treatment |
+|---|---|
+| Polymer force in `explicitMomentum` | Explicit in the momentum stages, using the already available `tau` |
+| Momentum advection | Explicit; included only when `USE_MOMENTUM_CONVECTION=True` |
+| `pressure_drive` | Explicit forcing |
+| Complete `momentum_viscosity` operator | Implicit in the current velocity |
+| Pressure and continuity | Solved together with the current stage velocity and face flux |
+| Polymer advection, stretching and relaxation with `USE_IMPLICIT_POLYMER=True` | Implicit in log-conformation, with the stage velocity and flux held fixed |
+| Polymer with `USE_IMPLICIT_POLYMER=False` | Explicit advection/stretching and optional diffusion; implicit relaxation |
 
-$$
-\mathbf E=\frac{1-\beta}{Re\,Wi}\nabla\cdot\boldsymbol\tau
--\nabla\cdot(\mathbf u\mathbf u)+\mathbf{forcing}.
-$$
+The momentum and polymer solves are performed in sequence. The implicit polymer solve does not simultaneously re-solve velocity or pressure.
 
-The advection term is included only when `USE_MOMENTUM_CONVECTION=True`, using the selected advection scheme.
+## Momentum right-hand sides
 
-`momentum_viscosity` applies the complete existing linear operator:
+`explicitMomentum` starts with the polymer force:
 
-$$
-\mathbf V(\mathbf U)=\frac{L\mathbf U-(1-\beta)K\mathbf U}{Re}.
-$$
+```python
+value = ((1. - beta)/(Re*Wi))*jnp.stack(div_tau(tau), axis=1)
+```
 
-Here `L` is the quadratic velocity Laplacian. `K` uses reconstructed face-centroid gradients internally and the same physical-boundary diffusion treatment. Both include their prescribed boundary-value contributions and coupled boundary corrections.
+When momentum convection is enabled, it subtracts the selected `divergence_advection` of `U` using `F`. It then adds `pressure_drive`.
 
-For stage size `h`, `lhs_operator_ars` applies the homogeneous operator
+`momentum_viscosity` evaluates the existing quadratic coupling:
 
-$$
-\mathbf U-h\mathbf V_0(\mathbf U).
-$$
+```python
+K = jnp.stack(
+    [mesh_data['velocity_operators_gpu'][j]['K'] @ U[:,j]
+     + mesh_data['velocity_operators_gpu'][j]['KB'] @ Ubc[:,j]
+     for j in range(3)], axis=1
+)
+```
 
-The subscript 0 means zero prescribed boundary values. `momentum_predictor` solves this equation with the supplied right-hand side. Boundary lifts are added separately in the stage assembly.
+Coupled boundaries add `velocity_boundary_value(U, Ubc, 'K')`. The returned value is
 
-## Face flux and pressure gradient
+```python
+(laplacian_momentum_quadratic(U, Ubc) - (1. - beta)*K)/Re
+```
 
-`faceAverage` interpolates cell vectors to faces, including boundary contributions when supplied. `velocity_flux_linear` evaluates the cell-velocity part of the volume flux; `reconstruct_F` adds prescribed boundary contributions:
+`laplacian_momentum_quadratic` includes its own boundary contributions. The complete expression is implicit; there is no explicit subtraction of `K` in `explicitMomentum`.
 
-$$
-F_f=\mathbf U_f\cdot\mathbf S_f.
-$$
+`lhs_operator_ars` uses zero boundary values to apply the homogeneous stage operator:
 
-$\mathbf S_f$ is the oriented face area vector. Slip and symmetry faces have zero normal flux.
+```python
+U_stage - dt_stage*momentum_viscosity(U_stage, z)
+```
 
-`facePressure` starts with the adjacent-cell average of the cell pressure gradient. It corrects that vector so its normal flux matches the existing Ham pressure flux:
+Here `z` is a zero face-velocity array. `solveFaceStage` adds the prescribed boundary contribution separately using `momentum_viscosity(jnp.zeros_like(Uguess), Ubc)`.
 
-$$
-(\nabla p)_f=\overline{\nabla p}_f
-+\frac{\mathbf d_f}{\mathbf S_f\cdot\mathbf d_f}
-\left[J_f(p)-\overline{\nabla p}_f\cdot\mathbf S_f\right].
-$$
+## ARS222 timestep
 
-$\mathbf d_f$ joins the cell centres internally and runs from owner centre to face centroid at a boundary. `J` is the assembled Ham pressure face-flux operator, including prescribed pressure contributions when supplied.
+`timestep` calls `advanceStages` when either `USE_OLIVEIRA` or `USE_IMPLICIT_POLYMER` is enabled. The coefficients and implicit stage size are
 
-`pressure_poisson` applies the assembled matrix corresponding to minus the signed face divergence of `J`, with the existing pressure-reference treatment.
+```python
+gamma = 1.0 - 1.0/jnp.sqrt(2.0)
+delta = 1.0 - 1.0/(2.0*gamma)
+h = gamma*dt
+```
+
+`U0`, `F0`, `Psi0` and, with Oliveira enabled, `W0` are the starting fields. `pold` is the stored stage-pressure reference. Boundary values are evaluated at `time_n`, `time_n+h` and `time_n+dt` as `bc0`, `bc1` and `bc2`.
+
+### Stage 1
+
+For the Oliveira path, the known momentum histories are
+
+```python
+E0 = explicitMomentum(U0, F0, state[14], bc0)
+knownU1 = U0 + h*E0
+knownW1 = W0 + h*faceAverage(E0)
+
+U1, p1, F1, W1, v1, okFluid1 = solveFaceStage(
+    knownU1, knownW1, h, pold, U0, state[18], bc1
+)
+```
+
+This solves viscosity, pressure and continuity at stage 1. With implicit polymer enabled, the polymer is then advanced using that stage velocity and flux:
+
+```python
+P0 = polymerVector(Psi0)
+P1, A1, lam1, R1, H1, ok1, error1 = implicitPolymer(
+    P0, P0, U1, F1, bc1, h
+)
+Psi1 = polymerMatrix(P1)
+tau1 = tau_stress(A1, L, i)
+```
+
+`H1` is the full polymer RHS returned by the converged stage solve. The stage-1 fields supply
+
+```python
+E1 = explicitMomentum(U1, F1, tau1, bc1)
+viscous1 = momentum_viscosity(U1, bc1)
+Gp1 = pressure_gradient(p1, p_face_bc=mesh_data['p_bc'])
+```
+
+### Stage 2
+
+The second-stage known histories are
+
+```python
+knownU2 = U0 + dt*(
+    delta*E0 + (1. - delta)*E1 + (1. - gamma)*(viscous1 - Gp1)
+)
+knownW2 = W0 + dt*(
+    delta*faceAverage(E0) + (1. - delta)*faceAverage(E1)
+    + (1. - gamma)*faceRhs(U1, W1, p1, bc1)
+)
+
+U2, p2, F2, W2, v2, okFluid2 = solveFaceStage(
+    knownU2, knownW2, h, pold, U1, v1, bc2
+)
+Q2 = (1. - gamma)*p1 + gamma*p2
+```
+
+The current stage again solves viscosity, pressure and continuity implicitly. The polymer stage uses
+
+```python
+knownP2 = P0 + dt*(1. - gamma)*H1
+P2, A2, lam2, R2, H2, ok2, error2 = implicitPolymer(
+    knownP2, P1, U2, F2, bc2, h
+)
+Psi2 = polymerMatrix(P2)
+tau2 = tau_stress(A2, L, i)
+```
+
+`implicitPolymer` solves `P - known - h*polymerRhs(P, F, GradU) = 0`. Its velocity and flux are fixed at the supplied stage values. Optional diffusion is updated in the outer Picard iterations and held fixed within each inner Newton solve.
+
+When implicit polymer is disabled, `fene_stage1` and `fene_stage2` supply the polymer fields instead. Their explicit contributions use the preceding available velocity and flux; their relaxation remains implicit.
+
+When Oliveira is disabled, `advanceStages` uses `momentum_predictor` and `coupled_pressure_correction` instead of `solveFaceStage`. Both stages retain the same explicit force weights and implicit size `h`; the pressure correction uses `pressure_step=h` in stage 1 and `pressure_step=dt` in stage 2. When both switches are disabled, `timestep` uses the retained `momentum_stage` path.
 
 ## Oliveira face momentum
 
-The independent face velocity is `W`; its volume flux is `W dot Sf`. `buildFaceMomentum` obtains cell momentum coefficients from the negative diagonal of `L/Re` and interpolates them to faces. Tilted coupled boundaries retain their existing 3×3 blocks.
+`W` is the independent face velocity. Its conservative volume flux is
 
-The total face momentum balance used by the stage equations is
+```python
+F = jnp.sum(W*mesh_data['Sf'], axis=1)
+```
 
-$$
-\partial_t\mathbf W
-=I(\mathbf E+\mathbf V)+a_f I\mathbf U-a_f\mathbf W-(\nabla p)_f.
-$$
+`buildFaceMomentum` prepares `momentumDiagonal` from the negative diagonal of the velocity Laplacian divided by `Re`. It interpolates this to `faceDiagonal`. Tilted coupled boundaries retain their 3×3 blocks.
 
-`I` denotes `faceAverage` without prescribed-value additions, and $a_f$ is the face momentum coefficient or block. `faceWeighted` evaluates $a_f I\mathbf U$; `face_drag` evaluates $a_f\mathbf W$. `faceRhs` supplies the implicit part; the timestepper adds the explicit force interpolation.
+`faceWeighted(U)` applies the face momentum coefficient to `faceAverage(U)`. `face_drag(W)` applies that coefficient to `W`. The implicit face RHS is exactly
 
-`faceStageVelocity` evaluates the corresponding stage equation:
+```python
+viscous = momentum_viscosity(U, Ubc)
+value = faceAverage(viscous) + faceWeighted(U)
+value = value - face_drag(W) - facePressure(p, mesh_data['p_bc'])
+```
 
-$$
-(\mathbf I+h a_f)\mathbf W
-=\mathbf W_{\mathrm{known}}-I\mathbf U_{\mathrm{known}}
-+I\mathbf U+h a_f I\mathbf U
--h\left[(\nabla p)_f-I\nabla p\right].
-$$
+This is `faceRhs`. Explicit force interpolation is added separately through `knownW1` and `knownW2` above.
 
-`face_solve` solves the diagonal or coupled face system. `faceBoundary` applies prescribed velocity components and removes normal velocity at impermeable faces. Coupled slip/symmetry blocks are solved in the tangential plane.
+`faceStageVelocity` combines the histories with the current cell velocity and pressure:
 
-`steadyFace` evaluates the zero-time-derivative face balance. `prepareState` adds face history when required and matches its normal flux to the stored conservative flux.
+```python
+value = knownW - faceAverage(knownU)
+value = value + faceAverage(U) + h*faceWeighted(U)
+Gp = pressure_gradient(p, p_face_bc=mesh_data['p_bc'])
+value = value - h*(facePressure(p, mesh_data['p_bc']) - faceAverage(Gp))
+W = faceBoundary(face_solve(value, h, 1.0), Ubc)
+```
 
-## Coupled pressure correction
+`face_solve` solves the diagonal or coupled face momentum system. `faceBoundary` applies prescribed components and zero normal velocity at slip/symmetry faces. `prepareState` prepares face history consistent with the stored flux. `steadyFace` evaluates the steady face balance.
 
-`solveFaceStage` solves the actual stage momentum equation together with face continuity:
+## Ham pressure correction and continuity
 
-$$
-\mathbf U-h\mathbf V(\mathbf U)+h\nabla p
-=\mathbf U_{\mathrm{known}},
-\qquad D F=0.
-$$
+`facePressure` starts with `average`, the adjacent-cell average of `pressure_gradient(p)`. `normal` is the Ham pressure face flux from `pressure_face_matrix`, including `pressure_face_boundary` when boundary pressure is supplied. It returns
 
-`D` is the signed face-to-cell sum. Boundary lifts are included in the momentum equation. `faceCorrection`, `faceStageChange` and `faceCorrectionBatch` evaluate and solve the corresponding homogeneous increments.
+```python
+average + d*((normal - jnp.sum(average*sf, axis=1))
+             /jnp.sum(sf*d, axis=1))[:,None]
+```
 
-The correction updates cell velocity and pressure together. Here $\Delta\mathbf v$ is the velocity increment and $\phi$ is the pressure increment:
+Here `sf` is `Sf`, and `d` is the centre-to-centre displacement internally or owner-to-face displacement at a boundary. The expression makes the normal component match the Ham pressure flux.
 
-$$
-\mathbf U\leftarrow\mathbf U+h(\Delta\mathbf v-\nabla\phi),
-\qquad p\leftarrow p+\phi.
-$$
+`solveFaceStage` checks the actual stage equations:
 
-The stage face velocity and conservative flux are then reevaluated. Success requires both the momentum and continuity residuals to converge.
+```python
+momentum = lhs_operator_ars(U, h) - known + h*pressure_gradient(
+    p, p_face_bc=mesh_data['p_bc']
+)
+mass = mesh_data['face_divergence'] @ F
+```
 
-The retained `coupled_pressure_correction` path uses the cell-velocity flux reconstruction. Its flux update is
+`known` includes the stage boundary lift. `faceCorrection` and `faceCorrectionBatch` solve increments for these residuals. The updates are
 
-$$
-F_{\mathrm{new}}=F_{\mathrm{pred}}
-+h\,F_0(\Delta\mathbf v)-hJ(\phi).
-$$
+```python
+U = U + h*(dv - pressure_gradient(phi))
+p = normalise_pressure(p + phi)
+```
 
-$F_0$ is `velocity_flux_linear`. Its pressure increment is scaled by `h/pressure_step`, preserving the supplied stage pressure interval. `momentum_stage` retains the existing explicit-polymer stage path and its ARS coefficients.
+The solver reevaluates `W` and `F` from `faceStageVelocity`. Both momentum and continuity must converge.
 
-## Endpoint pressure
+The retained cell-velocity correction path updates its flux using
 
-`recoverFacePressure` differentiates face continuity using the current momentum forces and face history. Prescribed face-velocity derivatives come from `velocity_bcs` through a JAX directional derivative. Prescribed pressure contributions are included as a separate boundary lift.
+```python
+F_new = F_pred + h*velocity_flux_linear(dU_viscous)
+F_new = F_new - h*(mesh_data['pressure_face_matrix'] @ phi)
+p_new = normalise_pressure(p_guess + (h/pressure_dt)*phi)
+```
 
-It forms the pressure right-hand side from that face acceleration and solves it with `compactPressure`. This recovers endpoint pressure separately from the stage pressure.
+`pressure_dt` is the supplied `pressure_step`, or `h` when none is supplied. `reconstruct_F` provides the same pressure-flux update. Without a pressure increment, it reconstructs velocity flux and adds the prescribed velocity-boundary contribution.
 
-`recover_pressure` retains the cell-velocity recovery path. It checks the reconstructed continuity residual against its roundoff estimate, applies the existing velocity projection if needed, and solves the cell pressure equation formed from momentum forces and boundary time derivatives.
+## Endpoint pressure and linear solves
 
-`endpoint_pressure` returns stored endpoint pressure when available, otherwise uses the existing recovery path.
+After stage 2, `recoverFacePressure` uses `U2`, `F2`, `W2` and `tau2` to recover pressure at `time_n+dt`. It includes the time derivative of prescribed face velocity and the prescribed-pressure lift. This endpoint pressure is stored separately from `Q2`, the stage-pressure combination.
 
-## Linear solves and pressure reference
+Without Oliveira, `recover_pressure` uses the cell momentum and continuity equations. It retains the existing continuity check, roundoff-based projection decision and boundary time-derivative contributions. `endpoint_pressure` returns the stored endpoint pressure when available.
 
-Momentum prediction uses GMRES with the velocity multigrid preconditioner. Coupled corrections use right-preconditioned GMRES and the existing continuity-row scaling. Pressure solves use the pressure AMG hierarchy; cell pressure recovery can use the configured cached direct solver.
-
-The routines check the true equation residual and retain the existing tolerances and correction-batch limits. Cell pressure solves project out the supplied nullspace modes and enforce compatibility. Pressure updates use the existing `normalise_pressure` reference convention.
-
+Momentum and coupled corrections use GMRES with the existing multigrid preconditioners. `pressure_poisson` applies `pressure_poisson_matrix`; `compactPressure` checks its true residual. Cell pressure recovery uses its configured AMG or cached direct solve. Nullspace projection, pressure references, tolerances and correction-batch limits are unchanged.
