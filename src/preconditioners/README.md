@@ -1,100 +1,95 @@
 # Preconditioner setup
 
-`build_preconditioners` prepares the sparse device matrices, pressure references and coarse-grid data used by the pressure and momentum solvers.
+`build_preconditioners` prepares the sparse device matrices and the coarse-grid systems used to solve pressure and momentum equations efficiently.
 
-## Sparse device matrices
+## Sparse matrices
 
-`device_csr` combines duplicate entries, sorts column indices and removes explicit zeros before converting a SciPy CSR matrix to JAX BCSR format.
+`device_csr` combines duplicate entries, sorts column indices and removes explicit zeros. It then converts the matrix to JAX's sparse BCSR format.
 
-Velocity components with identical operators share the same device matrices. Transposes of the divergence and interpolation matrices are stored explicitly.
+Identical velocity component operators share the same device matrices. Divergence and interpolation transposes are stored explicitly.
 
 ## Pressure reference
 
-A constant pressure has zero gradient. In a closed or periodic domain, adding a constant therefore leaves the flow equations unchanged, so pressure needs a reference.
-
-With Oliveira enabled, the constant mode is stored as:
+Only pressure differences affect the pressure gradient. In a closed or periodic domain, adding the same constant everywhere therefore leaves the equations unchanged:
 
 $$
-\mathbf z=\frac{1}{\sqrt{N}}[1,1,\ldots,1]^T,
+\nabla(p+\text{constant})=\nabla p.
 $$
 
-where $N$ is the number of cells. With a pressure-Dirichlet boundary, there is no constant-pressure mode.
+A pressure reference removes this ambiguity. The code stores the undetermined pressure components in `pressure_modes` and the reference conditions in `pressure_gauge_rows`. `pressure_left_modes` stores the corresponding compatibility conditions for the pressure equation.
 
-The non-Oliveira path checks the nullspaces of the actual gradient and continuity operators. It first attempts a sparse rank test; if needed, least-squares projections and singular values identify the undetermined pressure components. Their numerical residuals are checked. The left and right nullspace dimensions must agree.
+With `USE_OLIVEIRA=True`, the closed-domain mode is a constant vector normalised to unit length. With a prescribed-pressure boundary, that constant freedom is absent.
 
-`pressure_modes`, `pressure_left_modes` and `pressure_gauge_rows` store the modes, compatibility information and reference rows.
+The non-Oliveira path checks the actual gradient and continuity matrices for undetermined components using sparse rank tests, least-squares projections and singular values. Incompatible mode counts or insufficient numerical precision raise errors.
 
 ## Pressure multigrid
 
-Build an orthogonal pressure matrix from the face coefficients `alpha`. Use its Ruge–Stuben AMG hierarchy to obtain the transfers between grid levels:
+Multigrid corrects errors on several resolutions:
 
-- **Restriction** transfers a fine-grid residual to a coarse grid.
-- **Prolongation** transfers a coarse correction back to the fine grid.
+1. Smooth the fine-grid error using the matrix diagonal.
+2. Transfer the remaining residual to a coarser grid.
+3. Solve for a coarse correction and transfer it back.
 
-The actual pressure operator is carried onto each coarse grid using:
-
-$$
-A_{\mathrm{coarse}}=R\,A_{\mathrm{fine}}\,P.
-$$
-
-Here $R$ is restriction and $P$ is prolongation. Only the smallest pressure matrix is inverted densely. Store the level matrices, diagonals and relaxation factors for the multigrid cycle.
-
-The diagonal relaxation has the form:
+The setup first builds an orthogonal pressure matrix from the face coefficients `alpha`. Ruge–Stuben AMG supplies the transfer matrices. The actual pressure matrix is then transferred to each coarse level:
 
 $$
-\mathbf x\leftarrow\mathbf x+
-\omega\,\frac{\mathbf b-A\mathbf x}{\mathrm{diag}(A)}.
+\text{coarse matrix}
+=\text{restriction}\times\text{fine matrix}\times\text{prolongation}.
 $$
 
-Division is componentwise. The factors are calculated from matrix row sums and diagonal entries, using the coefficient 0.9 in the code.
+Restriction transfers residuals to the coarse grid; prolongation transfers corrections back. The setup stores the level matrices, diagonals, relaxation factors and inverse of the smallest pressure matrix.
+
+The diagonal relaxation used by the cycle has the form:
+
+$$
+\text{new estimate}=\text{current estimate}
++\omega\,\frac{\text{equation residual}}{\text{matrix diagonal}}.
+$$
+
+The division is componentwise. The factor $\omega$ is calculated from absolute row sums and diagonal entries, using the coefficient 0.9 in the code.
 
 ## Momentum multigrid
 
-The stage momentum system combines cell mass with the complete linear viscosity operator. The stored fine-grid matrices are:
+The stage momentum system combines cell mass with viscous diffusion. The mass matrix contains cell volumes on its diagonal. The stored stiffness matrix is:
 
 $$
-M=\mathrm{diag}(V_c),\qquad
-S=-M\,[L-(1-\beta)K].
+\text{stiffness}=-\text{mass}\times[L-(1-\beta)K].
 $$
 
-$V_c$ is cell volume. $L$ is the diffusion operator; $K$ is the polymer-viscosity coupling operator. Tilted-boundary component corrections are included when present.
+Here `L` is the assembled diffusion operator, `K` is the polymer-viscosity coupling operator, and $\beta$ is the solvent-to-total viscosity ratio. Tilted-boundary component corrections are included when present.
 
-The stage system uses:
+For a stage, these matrices form:
 
 $$
-M+\frac{\text{stage time increment}}{Re}\,S.
+\text{stage matrix}=\text{mass}
++\frac{\text{stage time increment}}{Re}\times\text{stiffness}.
 $$
 
-Both mass and stiffness are transferred to coarse levels using the same $RAP$ operation. Their diagonals, absolute row sums and dense coarsest matrices are stored. Components share a hierarchy when their operators permit it.
+Mass and stiffness are both transferred to coarse levels. Their diagonals, absolute row sums and dense coarsest matrices are stored. Components share a hierarchy when their operators permit it.
 
 ## Cell-pressure recovery
 
-When `USE_OLIVEIRA=False`, build the separate cell-pressure matrix:
+With `USE_OLIVEIRA=False`, build the pressure matrix by applying the cell pressure gradient followed by the integrated velocity-flux divergence, with a minus sign:
 
-$$
-A=-\sum_j C_jG_j.
-$$
+```text
+pressure matrix = -sum(velocity divergence matrix @ pressure gradient matrix)
+```
 
-$G_j$ maps pressure to the cell gradient component. $C_j$ maps that velocity component to the integrated continuity residual.
+The sum covers the spatial components. A nonsymmetric smoothed-aggregation AMG hierarchy is built for this matrix using the supplied pressure modes. Where pressure is undetermined, the coarse solve includes the reference and compatibility constraints. Its pressure solution map is stored as `pressure_coarse_inverse`.
 
-A nonsymmetric smoothed-aggregation AMG hierarchy is constructed using the supplied pressure modes. For a singular coarse matrix, include its left and right pressure-reference constraints in an augmented solve. The pressure part of that solve supplies `pressure_coarse_inverse`.
-
-The algebraic setup temporarily uses a fixed random seed and then restores NumPy's random state.
+This algebraic setup uses a fixed random seed and restores NumPy's random state afterwards.
 
 With `USE_OLIVEIRA=True`, this separate hierarchy is not built and `cell_pressure_amg` is empty.
 
 ## Optional direct pressure recovery
 
-With `USE_DIRECT_PRESSURE_RECOVERY=True`, retain the cell-pressure matrix for a CPU sparse-LU solve. If pressure has a nullspace, augment the system with compatibility and reference constraints:
+With `USE_DIRECT_PRESSURE_RECOVERY=True`, retain the cell-pressure matrix for a CPU sparse-LU solve. If pressure has undetermined components, append the pressure reference and compatibility equations so that the solve is well defined.
 
-$$
-\begin{bmatrix}A&Z_L\\Z_R^T&0\end{bmatrix}
-\begin{bmatrix}p\\\lambda\end{bmatrix}
-=
-\begin{bmatrix}b\\0\end{bmatrix}.
-$$
+`direct_pressure_solve`:
 
-$Z_L$ and $Z_R$ are the supplied left and right pressure modes. The extra unknowns enforce compatibility; the lower rows fix the pressure reference.
+- Factors the matrix on its first call and reuses those factors.
+- Supports normal and transpose solves.
+- Supplies zero right-hand-side entries for the added constraints and returns only the pressure entries.
+- Uses a lock to protect the cached factors during callbacks.
 
-`direct_pressure_solve` factors this matrix on its first call and reuses the factorization. It supports normal and transpose solves, pads the constraint entries with zeros and returns only the pressure entries. A lock protects the cached factorization during callbacks. Each setup instance keeps its own cache.
-
+Each setup instance keeps its own matrix and factorisation cache.
