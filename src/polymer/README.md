@@ -32,13 +32,9 @@ The terms represent advection, stretching, relaxation and optional diffusion.
 
 The divergence theorem gives
 
-$$
-(\nabla\cdot(\mathbf u\boldsymbol{\Psi}))_{\mathrm{cell}}
-=
-\frac{1}{V_{\mathrm{cell}}}
-\sum_{\mathrm{faces}}
-F_{\mathrm{outward}}\boldsymbol{\Psi}_{\mathrm{face}}.
-$$
+```math
+(\nabla\cdot(\mathbf u\boldsymbol{\Psi}))_{\mathrm{cell}}=\frac{1}{V_{\mathrm{cell}}}\sum_{\mathrm{faces}}F_{\mathrm{outward}}\boldsymbol{\Psi}_{\mathrm{face}}.
+```
 
 Face values use the configured polymer boundary conditions.
 
@@ -86,14 +82,9 @@ At connected faces, the owner and neighbour reconstructions are blended using `i
 
 The divergence theorem gives the polymer force:
 
-$$
-(\nabla\cdot\boldsymbol{\tau})_{\mathrm{cell}}
-=
-\frac{1}{V_{\mathrm{cell}}}
-\sum_{\mathrm{faces}}
-\boldsymbol{\tau}_{\mathrm{face}}
-\mathbf S_{\mathrm{outward}}.
-$$
+```math
+(\nabla\cdot\boldsymbol{\tau})_{\mathrm{cell}}=\frac{1}{V_{\mathrm{cell}}}\sum_{\mathrm{faces}}\boldsymbol{\tau}_{\mathrm{face}}\mathbf S_{\mathrm{outward}}.
+```
 
 `Sf` contains the oriented face area vectors. `face_divergence` sums the face tractions with opposite signs for the owner and neighbour. Internal contributions therefore cancel in the global force balance.
 
