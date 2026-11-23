@@ -1,186 +1,159 @@
 ````markdown
 # Polymer and log-conformation
 
-`polymer.py` evaluates polymer transport, stretching, relaxation, stress and the polymer stage solves.
+`polymer.py` contains the conformation transport equation, log-conformation formulation, polymer stress and implicit polymer solve.
 
-## Conformation and stress
+## Conformation tensor
 
-The stored tensor is the symmetric logarithm of conformation:
+The solver stores the logarithm of the conformation tensor:
 
 $$
-\boldsymbol\Psi=\log\mathbf A,
+\boldsymbol{\Psi}=\log\mathbf A,
 \qquad
-\mathbf A=\exp\boldsymbol\Psi.
+\mathbf A=\exp\boldsymbol{\Psi}.
 $$
 
-`polymerMatrix` and `polymerVector` convert between a symmetric tensor and its six independent components: **xx, yy, zz, xy, xz, yz**. Face transport uses all nine tensor entries.
+`polymerMatrix` and `polymerVector` convert between a symmetric tensor and its six independent components: **xx, yy, zz, xy, xz, yz**.
 
-`polymerValues` recovers conformation by exponentiating the log-conformation eigenvalues. `matrix_exp_3x3` performs the same operation for one tensor:
+`polymerValues` recovers `A`, its eigenvalues and eigenvectors from log-conformation. `matrix_exp_3x3` evaluates the matrix exponential for one tensor.
 
-$$
-\boldsymbol\Psi=R\,\mathrm{diag}(\mu_i)R^T,
-\qquad
-\mathbf A=R\,\mathrm{diag}(e^{\mu_i})R^T.
-$$
-
-Here, `R` contains the eigenvectors and the eigenvalues of log-conformation are $\mu_i$.
-
-The FENE-P factor and polymer stress are
-
-$$
-f=\frac{L^2-3}{L^2-\mathrm{tr}(\mathbf A)},
-\qquad
-\boldsymbol\tau=f\mathbf A-\mathbf I.
-$$
-
-`L` controls finite extensibility. At equilibrium, $\mathbf A=\mathbf I$ and $f=1$. Large `L` gives the Oldroyd-B limit.
-
-`tau_stress` applies the `eps` floor to the denominator. The momentum equation supplies the separate multiplier $(1-\beta)/(Re\,Wi)$.
-
-## Stretching, relaxation and advection
+## Polymer equation
 
 The conformation equation is
 
 $$
-\partial_t\mathbf A+\mathbf u\cdot\nabla\mathbf A
-=(\nabla\mathbf u)\mathbf A
+\frac{\partial\mathbf A}{\partial t}
++\mathbf u\cdot\nabla\mathbf A
+=
+(\nabla\mathbf u)\mathbf A
 +\mathbf A(\nabla\mathbf u)^T
 -\frac{f\mathbf A-\mathbf I}{Wi}
 +\mathbf D_A.
 $$
 
-`polymerStretch` evaluates stretching in log variables. It rotates the velocity gradient into the conformation eigenbasis, evaluates stretching, then rotates back. `log_stretch_pair` handles the off-diagonal terms, including coincident eigenvalues.
+The terms represent advection, stretching, relaxation and optional diffusion.
 
-The velocity gradient comes from `gradient`, using the supplied conservative face flux.
+### Advection
 
-Relaxation in log variables is
+`polymerAdvection` transports log-conformation using the selected advection scheme and the conservative face flux `F`.
 
-$$
-\mathbf{relaxation}
-=\frac{\mathbf A^{-1}-f\mathbf I}{Wi}.
-$$
-
-`polymerReaction` adds stretching and relaxation.
-
-`polymerAdvection` evaluates conservative transport using the divergence theorem:
+The divergence theorem gives
 
 $$
-\mathbf{advection}_{\mathrm{cell}}
-=\frac{1}{V_{\mathrm{cell}}}
+(\nabla\cdot(\mathbf u\boldsymbol{\Psi}))_{\mathrm{cell}}
+=
+\frac{1}{V_{\mathrm{cell}}}
 \sum_{\mathrm{faces}}
-F_{\mathrm{outward}}\boldsymbol\Psi_{\mathrm{face}}.
+F_{\mathrm{outward}}\boldsymbol{\Psi}_{\mathrm{face}}.
 $$
 
-`F` is the volume flux. Face values use the selected advection scheme and polymer boundary data.
+Face values use the configured polymer boundary conditions.
 
-`polymerRhs` combines these terms:
+### Stretching
 
-```text
-polymer RHS = stretching + relaxation - advection + optional diffusion
-```
+`polymerStretch` evaluates stretching in log-conformation variables using the velocity gradient returned by `gradient`.
 
-## Implicit polymer solve
+The calculation is performed in the conformation eigenbasis and rotated back afterward. `log_stretch_pair` handles the off-diagonal terms and coincident eigenvalues.
 
-`implicitPolymer` solves the stage equation
+### Relaxation
 
-$$
-\boldsymbol\Psi_{\mathrm{stage}}
-=\boldsymbol\Psi_{\mathrm{known}}
-+h\,\mathbf{RHS}(\boldsymbol\Psi_{\mathrm{stage}}).
-$$
-
-The known tensor and stage size `h` are supplied by the timestepper. Velocity, its gradient and face flux remain fixed during this solve.
-
-Picard iterations update the advection linearisation and optional diffusion contribution. Inner Newton iterations use right-preconditioned GMRES with local six-component reaction blocks.
-
-`polymerJacobian` differentiates relaxation analytically and stretching by central differences. The line search requires a decreasing residual, finite positive conformation eigenvalues and trace below `L²`.
-
-The final residual target is
-
-```text
-target = POLYMER_ATOL + POLYMER_RTOL * max(1, largest absolute known value)
-```
-
-Iteration limits are set by `POLYMER_MAX_PICARD` and `POLYMER_MAX_NEWTON`. The function returns the updated tensors, polymer RHS, convergence flag and residual.
-
-## Explicit-transport option
-
-`fene_stage1` and `fene_stage2` are used when `USE_IMPLICIT_POLYMER=False`. They use explicit advection, stretching and optional diffusion, with implicit relaxation.
-
-Writing the non-relaxation contribution as
-
-```text
-non-relaxation RHS = stretching - advection + optional diffusion
-```
-
-the first-stage known tensor is
+Relaxation in log-conformation variables is
 
 $$
-\boldsymbol\Psi_{\mathrm{known},1}
-=\boldsymbol\Psi_n
-+\gamma\Delta t\,\mathbf{RHS}_{\mathrm{nonrelaxation},n}.
+\frac{\mathbf A^{-1}-f\mathbf I}{Wi}.
 $$
 
-The second-stage known tensor is
+`polymerReaction` combines stretching and relaxation. `polymerRhs` adds these contributions, subtracts advection and includes optional diffusion.
+
+## FENE-P stress
+
+`tau_stress` calculates
 
 $$
-\begin{aligned}
-\boldsymbol\Psi_{\mathrm{known},2}
-={}&\boldsymbol\Psi_n\\
-&+\Delta t\left[
-\delta\,\mathbf{RHS}_{\mathrm{nonrelaxation},n}
-+(1-\delta)\,\mathbf{RHS}_{\mathrm{nonrelaxation},1}
-+(1-\gamma)\frac{\mathbf A_1^{-1}-f_1\mathbf I}{Wi}
-\right].
-\end{aligned}
+f=\frac{L^2-3}{L^2-\mathrm{tr}(\mathbf A)},
+\qquad
+\boldsymbol{\tau}=f\mathbf A-\mathbf I.
 $$
 
-The functions use the supplied ARS222 coefficients. `implicit_log_relaxation` solves for the log-conformation eigenvalues using safeguarded Newton iterations and bracketing, then reconstructs the tensors.
+`L` controls finite extensibility. The denominator is bounded below by `eps`.
+
+At equilibrium, $\mathbf A=\mathbf I$ and polymer stress is zero. Large `L` gives the Oldroyd-B limit.
+
+The momentum equation applies the separate coefficient
+
+$$
+\frac{1-\beta}{Re\,Wi}.
+$$
 
 ## Polymer stress divergence
 
-`div_tau` reconstructs the nine stress components at faces using the existing quadratic polymer operators. These include the gradient, Hessian and face-area averaging terms.
+`div_tau` reconstructs polymer stress at faces using the existing quadratic reconstruction, including its gradient, Hessian and face-area averaging terms.
 
-Connected faces blend the owner and neighbour reconstructions using `interp_weight`. Both cells use the same face stress.
+At connected faces, the owner and neighbour reconstructions are blended using `interp_weight`. A single face stress is shared by both cells.
 
-At a prescribed material boundary, stress is calculated from `A_bc` using `tau_stress`. Other boundaries use the owner-side quadratic reconstruction with the existing reconstruction constraints.
-
-An unconstrained wall receives no prescribed stress or homogeneous normal derivative. Symmetry uses the existing tensor reflection treatment.
-
-The polymer force follows directly from the divergence theorem:
+The divergence theorem gives the polymer force:
 
 $$
-(\nabla\cdot\boldsymbol\tau)_{\mathrm{cell}}
-=\frac{1}{V_{\mathrm{cell}}}
+(\nabla\cdot\boldsymbol{\tau})_{\mathrm{cell}}
+=
+\frac{1}{V_{\mathrm{cell}}}
 \sum_{\mathrm{faces}}
-\boldsymbol\tau_{\mathrm{face}}\mathbf S_{\mathrm{outward}}.
+\boldsymbol{\tau}_{\mathrm{face}}
+\mathbf S_{\mathrm{outward}}.
 $$
 
-The code calculates face traction, sums it conservatively and divides by cell volume:
+`Sf` contains the oriented face area vectors. `face_divergence` sums the face tractions with opposite signs for the owner and neighbour. Internal contributions therefore cancel in the global force balance.
 
-```text
-face traction = face stress × oriented face area vector
-polymer force = signed sum of face tractions / cell volume
-```
+At prescribed material boundaries, face stress is calculated from `A_bc`. Other boundaries use the owner-side quadratic reconstruction with the existing boundary constraints. Unconstrained walls receive no prescribed polymer value or normal derivative.
 
-`face_divergence` adds each internal traction to the owner and subtracts it from the neighbour. Internal face forces therefore cancel in the global balance, up to roundoff.
+Symmetry uses the existing tensor reflection treatment. Pseudo-2D excludes the extrusion-direction contribution.
 
-Pseudo-2D removes the extrusion component of `Sf` from this calculation.
+## Implicit polymer solve
 
-The momentum multiplier `(1-beta)/(Re*Wi)` remains outside `div_tau`.
+With `USE_IMPLICIT_POLYMER=True`, `implicitPolymer` solves
 
-## Optional diffusion
+$$
+\boldsymbol{\Psi}_{\mathrm{stage}}
+-
+\boldsymbol{\Psi}_{\mathrm{known}}
+-
+h\,\mathbf{RHS}(\boldsymbol{\Psi}_{\mathrm{stage}})
+=0.
+$$
 
-`MAD_diffusion` sums the gradient magnitudes of the nine conformation components to obtain the local measure `Q`.
+The timestepper supplies the known tensor and stage size `h`. Velocity, velocity gradient and face flux remain fixed during the polymer solve.
 
-```text
-kappa = kMAD * Q / maximum Q
-conformation diffusion = kappa * laplacian_A(A)
-```
+Picard iterations update the transport linearisation and optional diffusion contribution. Inner Newton iterations use right-preconditioned GMRES with local reaction blocks.
 
-When the maximum `Q` is zero, `kappa` is zero.
+`polymerJacobian` differentiates relaxation analytically and stretching by central differences.
 
-This is a coefficient multiplying the Laplacian. The result is transformed into log variables in the conformation eigenbasis using logarithmic divided differences and their coincident-eigenvalue limit.
+The line search checks residual reduction, finite positive conformation eigenvalues and trace below `L²`. Convergence uses `POLYMER_ATOL` and `POLYMER_RTOL`; iteration limits use `POLYMER_MAX_PICARD` and `POLYMER_MAX_NEWTON`.
 
-`kMAD=0` disables this contribution in the polymer stage equations.
+## Explicit-transport option
+
+With `USE_IMPLICIT_POLYMER=False`, `fene_stage1` and `fene_stage2` evaluate advection, stretching and optional diffusion explicitly, while relaxation remains implicit.
+
+Both stages use the supplied ARS222 coefficients. `implicit_log_relaxation` solves the local relaxation equation for the log-conformation eigenvalues and reconstructs the updated tensor.
+
+## Optional MAD diffusion
+
+`MAD_diffusion` calculates `Q` by summing the gradient magnitudes of the nine conformation components.
+
+The local diffusion coefficient is
+
+$$
+\kappa=kMAD\,\frac{Q}{\max Q},
+$$
+
+with $\kappa=0$ when $\max Q=0$.
+
+The conformation contribution is
+
+$$
+\mathbf D_A=\kappa\nabla^2\mathbf A.
+$$
+
+`laplacian_A` evaluates the Laplacian. The result is transformed into log-conformation variables in the conformation eigenbasis.
+
+Setting `kMAD=0` disables this contribution.
 ````
