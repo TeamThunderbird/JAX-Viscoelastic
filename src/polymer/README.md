@@ -96,14 +96,9 @@ Symmetry uses the existing tensor reflection treatment. Pseudo-2D excludes the e
 
 With `USE_IMPLICIT_POLYMER=True`, `implicitPolymer` solves
 
-$$
-\boldsymbol{\Psi}_{\mathrm{stage}}
--
-\boldsymbol{\Psi}_{\mathrm{known}}
--
-h\,\mathbf{RHS}(\boldsymbol{\Psi}_{\mathrm{stage}})
-=0.
-$$
+```math
+\boldsymbol{\Psi}_{\mathrm{stage}}-\boldsymbol{\Psi}_{\mathrm{known}}-h\,\mathbf{RHS}(\boldsymbol{\Psi}_{\mathrm{stage}})=0.
+```
 
 The timestepper supplies the known tensor and stage size `h`. Velocity, velocity gradient and face flux remain fixed during the polymer solve.
 
@@ -140,4 +135,3 @@ $$
 `laplacian_A` evaluates the Laplacian. The result is transformed into log-conformation variables in the conformation eigenbasis.
 
 Setting `kMAD=0` disables this contribution.
-````
