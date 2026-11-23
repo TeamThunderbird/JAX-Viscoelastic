@@ -1,238 +1,111 @@
+# JAX-Viscoelastic
 
-# JAX-Viscoelastic: A 3D Viscoelastic Flow Solver in JAX
+**A cell-centred finite-volume solver for three-dimensional incompressible viscoelastic flow, written in JAX.**
 
-JAX-Viscoelastic is a three-dimensional computational fluid dynamics (CFD) solver for incompressible viscoelastic flows, developed entirely in [JAX](https://github.com/jax-ml/jax). The framework combines high-order spatial discretization, implicit-explicit time integration, and log-conformation methods to simulate the nonlinear interaction between fluid inertia and polymer elasticity.
+FENE-P and Oldroyd-B · Log-conformation · Quadratic reconstruction · ARS222 · GPU acceleration
 
-The solver is designed to investigate complex non-Newtonian flow phenomena, including elastic instabilities, polymer stretching, vortex shedding, and three-dimensional wake dynamics. By leveraging JAX's just-in-time compilation and accelerator-compatible numerical operations, the framework aims to provide a computationally efficient platform for high-fidelity viscoelastic flow simulation.
+## Vortex shedding
 
-The JAX-based architecture also provides a foundation for future applications involving automatic differentiation, inverse modeling, and physics-informed optimization.
+Newtonian and viscoelastic cylinder wakes at **Re = 100**. The FENE-P case uses **Wi = 10** and **β = 0.5**.
 
-> **Development Status:** Active development. Numerical verification, temporal convergence studies, and benchmark validation are ongoing.
-
----
-
-## Physical Models and Numerical Methods
-
-JAX-Viscoelastic solves the three-dimensional incompressible Navier–Stokes equations coupled to viscoelastic constitutive models.
-
-The current numerical framework includes:
-
-- **Constitutive Models:** FENE-P (Finitely Extensible Nonlinear Elastic Peterlin) and its Oldroyd-B limiting formulation.
-- **Log-Conformation Reformulation:** Evolution of the logarithmic conformation tensor to improve numerical robustness at high Weissenberg numbers.
-- **Spatial Discretization:** High-order spatial operators for convective transport, viscous diffusion, and polymer stress coupling.
-- **Temporal Integration:** Second-order ARS(2,2,2) implicit-explicit Runge–Kutta method.
-- **Pressure–Velocity Coupling:** Pressure correction with discrete face-flux consistency for incompressible flow.
-- **Linear Algebra:** Matrix-free numerical operators and iterative linear solvers.
-- **Hardware Acceleration:** JAX JIT compilation and GPU-compatible numerical operations.
-- **Automatic Differentiation:** JAX-native computational architecture, with end-to-end solver differentiation subject to verification.
-
-Detailed mathematical formulations and discretization methods are provided in the [Governing Equations](docs/governing_equations.md) and [Numerical Methods](docs/numerical_methods.md) documentation.
-
----
-
-## Example Simulations
-
-The solver is being developed and evaluated using canonical three-dimensional viscoelastic flow configurations.
-
-### Three-Dimensional Flow Past a Circular Cylinder
-
-A principal target benchmark is viscoelastic flow past a circular cylinder, investigating the influence of polymer elasticity and extensibility on wake dynamics.
-
-The reference study by Richter, Iaccarino, and Shaqfeh (2010) provides a basis for examining three-dimensional wake instabilities, vortex shedding, and polymer-induced modifications of drag.
-
-**Velocity Field**
-
-<!-- TODO: Add validated velocity-field visualization here. -->
-<!-- Example: ![Velocity field](examples/images/cylinder_velocity.png) -->
-
-*Figure 1: Three-dimensional velocity field around a circular cylinder. Visualization pending.*
-
-**Polymer Conformation and Stress**
-
-<!-- TODO: Add polymer conformation/stress visualization here. -->
-<!-- Example: ![Polymer stress](examples/images/polymer_stress.png) -->
-
-*Figure 2: Polymer conformation and stress distribution. Visualization pending.*
-
-### Transient Wake Dynamics
-
-Newtonian and FENE-P viscoelastic flow past a circular cylinder,
-illustrating the influence of polymer elasticity on vortex
-shedding and wake dynamics.
-
-#### Vorticity Evolution
-
-| Newtonian | Viscoelastic (FENE-P) |
+| Newtonian | Viscoelastic — FENE-P |
 | :---: | :---: |
-| ![](videos/newtonian_vorticity.gif) | ![](videos/viscoelastic_vorticity.gif) |
-| Re = 100 | Re = 100, Wi = 10 |
+| ![Newtonian cylinder wake: vorticity](videos/newtonian_vorticity.gif) | ![FENE-P cylinder wake: vorticity](videos/viscoelastic_vorticity.gif) |
+| Vorticity | Vorticity |
+| ![Newtonian cylinder wake: Q-criterion](videos/newtonian_qcriterion.gif) | ![FENE-P cylinder wake: Q-criterion](videos/viscoelastic_qcriterion.gif) |
+| Q-criterion | Q-criterion |
 
-#### Q-Criterion Evolution
+Simulated with JAX-Viscoelastic and visualised in ParaView.
 
-| Newtonian | Viscoelastic (FENE-P) |
-| :---: | :---: |
-| ![](videos/newtonian_qcriterion.gif) | ![](videos/viscoelastic_qcriterion.gif) |
-| Re = 100 | Re = 100, Wi = 10 |
+## What the solver does
 
-Simulated using JAX-Viscoelastic and visualized in ParaView.
+JAX-Viscoelastic couples incompressible momentum and continuity equations to polymer conformation transport. It supports planar and three-dimensional unstructured meshes, transient simulations and a separate steady solver.
 
+| Component | Implementation |
+| :--- | :--- |
+| Constitutive models | FENE-P and the Oldroyd-B limit |
+| Polymer formulation | Log-conformation with stretching, relaxation and optional MAD diffusion |
+| Spatial reconstruction | Quadratic weighted least squares |
+| Advection | First-order upwind, SOU, MUSCL and CUBISTA |
+| Time integration | ARS(2,2,2) implicit–explicit Runge–Kutta |
+| Pressure–velocity coupling | Ham–Iaccarino pressure correction and Oliveira face momentum coupling |
+| Polymer force | Conservative divergence of reconstructed face-stress tractions |
+| Linear algebra | Sparse operators, iterative solvers and AMG pressure preconditioning |
+| Execution | JAX JIT compilation, 64-bit arithmetic and GPU-compatible operations |
 
+Momentum convection can be disabled while retaining transient inertia. Timestep controls include transport CFL, an optional elastic-speed contribution, polymer growth and finite extensibility.
 
-# Verification and Validation
+Mesh coordinates can be supplied nondimensionally or scaled using a reference length. `Re` and `Wi` must correspond to the same reference scales. Case settings also provide the option to convert a specified `De` to the equation's `Wi`.
 
-This directory contains the verification and validation cases for JAX-Viscoelastic, including analytical solutions, established literature benchmarks, and numerical convergence studies.
+## Verification and validation
 
-## Validation Cases
+| Case | Comparison | Status |
+| :--- | :--- | :--- |
+| [2D Poiseuille flow](validation/01_poiseuille_2d/) | Analytical velocity and polymer stresses; order of convergence | **Complete** |
+| [4:1 planar contraction](validation/02_planar_contraction_4to1/) | Alves et al.: recirculation and benchmark flow quantities | **Complete** |
+| [2D lid-driven cavity](validation/03_lid_driven_cavity_2d/) | Published viscoelastic cavity results | **Complete** |
+| [Newtonian cylinder](validation/05_newtonian_cylinder/) | Drag and vortex-shedding frequency | **Complete** |
+| [Oliveira confined cylinder](validation/06_oliveira_cylinder/) | Confined viscoelastic flow and drag | **Complete** |
+| [Cylinder mesh convergence](validation/04_cylinder_mesh_convergence/) | Cylinder-flow mesh-refinement study | **Pending** |
 
-| Case | Description | Reference |
-|---|---|---|
-| [2D Poiseuille Flow](01_poiseuille_2d/) | Analytical velocity and polymer stress profiles | Analytical solution |
-| [4:1 Planar Contraction](02_planar_contraction_4to1/) | Viscoelastic flow through a sudden contraction | Alves et al. (2003) |
-| [2D Lid-Driven Cavity](03_lid_driven_cavity_2d/) | Viscoelastic cavity flow and recirculation | Sousa et al. (2016) |
-| [Cylinder Mesh Convergence](04_cylinder_mesh_convergence/) | Spatial convergence of viscoelastic cylinder flow | Mesh refinement study |
-| [Newtonian Cylinder Flow](05_newtonian_cylinder/) | Von Karman vortex street, drag and vortex shedding frequency | Classical Newtonian benchmark |
-| [Oliveira Cylinder Benchmark](06_oliveira_cylinder/) | Confined viscoelastic cylinder flow and drag coefficient | Alves, Pinho & Oliveira (2001) |
+The validation directories contain the case-specific setups and available results. Completed validations apply to the configurations tested; they do not establish stability or accuracy for every mesh and parameter combination.
 
-## Results
+### Poiseuille: analytical comparison
 
-Each case will include, where applicable:
+![Poiseuille validation: comparison with the analytical solution](validation/01_poiseuille_2d/figures/Fig1_analytical.png)
 
-- Simulation setup and physical parameters
-- Mesh and numerical resolution
-- Velocity, pressure and polymer stress visualizations
-- Quantitative comparisons with analytical or published results
-- Spatial and temporal convergence studies
+### Poiseuille: order of convergence
 
-Results and figures will be added as validation is completed.
+![Poiseuille validation: error and order of convergence](validation/01_poiseuille_2d/figures/Fig2_order_convergence.png)
 
-
-### Convergence Studies
-
-<!-- TODO: Add temporal and spatial convergence plots. -->
-<!-- Example: ![Convergence](examples/images/convergence.png) -->
-
-*Figure 4: Temporal and spatial convergence results. Pending verification.*
-
-Quantitative results and comparisons will be published after completion of the corresponding verification studies.
-
-See [Verification and Validation](docs/verification_validation.md) for detailed methodology and future benchmark results.
-
----
-
-## Computational Performance
-
-JAX-Viscoelastic is designed to exploit accelerator hardware through JIT-compiled numerical kernels and vectorized matrix-free operations.
-
-Performance characterization will include:
-
-- Warm-compiled timestep execution time.
-- GPU memory consumption.
-- Linear solver iteration counts.
-- Computational cost as a function of mesh resolution.
-- Profiling of dominant numerical kernels.
-
-<!-- TODO: Add performance benchmark table and profiling plots. -->
-
-Performance results will be reported using specified hardware configurations, mesh sizes, and numerical tolerances.
-
----
+The analytical comparison and refinement results are documented in the [Poiseuille validation case](validation/01_poiseuille_2d/).
 
 ## Installation
 
-### Prerequisites
-
-- Python with a compatible JAX installation.
-- JAX and JAXlib.
-- Additional dependencies required by the solver implementation.
-- A compatible GPU is recommended for larger three-dimensional simulations.
-
-For hardware-specific JAX installation instructions, refer to the [official JAX documentation](https://docs.jax.dev/en/latest/installation.html).
-
-### Repository Setup
-
-Clone the repository:
+Use a Python environment with JAX and JAXlib installed for your hardware. A compatible GPU is recommended for larger three-dimensional cases. See the [JAX installation instructions](https://docs.jax.dev/en/latest/installation.html).
 
 ```bash
-git clone https://github.com/<username>/JAX-Viscoelastic.git
+git clone https://github.com/TeamThunderbird/JAX-Viscoelastic.git
 cd JAX-Viscoelastic
+python -m pip install numpy scipy meshio pyamg matplotlib
 ```
 
-Install the appropriate JAX distribution for your hardware.
+Install the hardware-appropriate JAX distribution separately using the instructions above.
 
-Additional dependency installation and package setup instructions will be finalized alongside the public solver interface.
+## Running a case
 
----
+Start with a configuration in [validation](validation/). Set the mesh path, physical parameters, boundary values, advection scheme and timestep controls in the case's solver script, then run that script with your JAX Python environment.
 
-## Quickstart
+Use `PSEUDO_2D=True` for a supported single-layer planar mesh and `False` for three-dimensional reconstruction. Select the relaxed or developed polymer inlet to match the physical case.
 
-Reproducible example simulations and verification scripts will be provided as the solver is modularized.
+VTU files can be opened in ParaView. Checkpoints retain the state and adaptive-controller history for compatible restarts.
 
-Planned examples include:
+For GPU timings, separate JIT compilation from warm timestep execution. Runtime and memory depend on reconstruction size, solver iterations, constitutive settings and mesh geometry as well as cell count.
 
-1. Homogeneous FENE-P polymer relaxation.
-2. Steady shear constitutive verification.
-3. Incompressible flow benchmark cases.
-4. Three-dimensional viscoelastic cylinder flow.
+## Code and documentation
 
-<!-- TODO: Add a working minimal simulation script and command. -->
+The numerical sections and their READMEs are organised under [src](src/):
 
----
+- Mesh geometry, connectivity and boundary conditions.
+- Quadratic WLS reconstruction and sparse operator assembly.
+- Gradients, advection and diffusion.
+- Log-conformation, polymer stress and constitutive solves.
+- Momentum, pressure correction and preconditioning.
+- ARS222 stages, timestep selection and the time loop.
+- Steady solving, output and restart handling.
 
-## Documentation
-
-Detailed documentation is organized separately from the main README.
-
-| Document | Description |
-|---|---|
-| [Governing Equations](docs/governing_equations.md) | Incompressible Navier–Stokes equations, FENE-P, Oldroyd-B, log-conformation reformulation, and dimensionless parameters |
-| [Numerical Methods](docs/numerical_methods.md) | Spatial discretization, ARS(2,2,2) IMEX integration, pressure–velocity coupling, and linear solvers |
-| [Verification and Validation](docs/verification_validation.md) | Numerical consistency tests, convergence studies, and literature benchmark comparisons |
-
----
+Each section describes the implemented operations and their mathematics.
 
 ## References
 
-The physical formulation and numerical development draw upon the following works.
+- **Yamani & McKinley (2023).** Master curves for FENE-P fluids in steady shear flow. *Journal of Non-Newtonian Fluid Mechanics*, 313, 104944. [DOI](https://doi.org/10.1016/j.jnnfm.2022.104944)
+- **Richter, Iaccarino & Shaqfeh (2010).** Simulations of three-dimensional viscoelastic flows past a circular cylinder at moderate Reynolds numbers. *Journal of Fluid Mechanics*, 651, 415–442. [DOI](https://doi.org/10.1017/S0022112009994083)
+- **Zhang et al. (2017).** Numerical Simulation of Heat Transfer Process of Viscoelastic Fluid Flow at High Weissenberg Number by Log-Conformation Reformulation. *Journal of Fluids Engineering*, 139(9), 091402. [DOI](https://doi.org/10.1115/1.4036592)
+- **Ascher, Ruuth & Spiteri (1997).** Implicit-explicit Runge-Kutta methods for time-dependent partial differential equations. *Applied Numerical Mathematics*, 25(2–3), 151–167.
+- **Fattal & Kupferman (2004).** Constitutive laws for the matrix-logarithm of the conformation tensor. *Journal of Non-Newtonian Fluid Mechanics*, 123(2–3), 281–285.
 
-**[1] Yamani, S., & McKinley, G. H. (2023).**  
-Master curves for FENE-P fluids in steady shear flow.  
-*Journal of Non-Newtonian Fluid Mechanics*, 313, 104944.  
-[DOI](https://doi.org/10.1016/j.jnnfm.2022.104944)
-
-**[2] Richter, D., Iaccarino, G., & Shaqfeh, E. S. G. (2010).**  
-Simulations of three-dimensional viscoelastic flows past a circular cylinder at moderate Reynolds numbers.  
-*Journal of Fluid Mechanics*, 651, 415–442.  
-[DOI](https://doi.org/10.1017/S0022112009994083)
-
-**[3] Zhang, H.-N., Li, D.-Y., Li, X.-B., Cai, W.-H., & Li, F.-C. (2017).**  
-Numerical Simulation of Heat Transfer Process of Viscoelastic Fluid Flow at High Weissenberg Number by Log-Conformation Reformulation.  
-*Journal of Fluids Engineering*, 139(9), 091402.  
-[DOI](https://doi.org/10.1115/1.4036592)
-
-**[4] Ascher, U. M., Ruuth, S. J., & Spiteri, R. J. (1997).**  
-Implicit-explicit Runge-Kutta methods for time-dependent partial differential equations.  
-*Applied Numerical Mathematics*, 25(2–3), 151–167.
-
-**[5] Fattal, R., & Kupferman, R. (2004).**  
-Constitutive laws for the matrix-logarithm of the conformation tensor.  
-*Journal of Non-Newtonian Fluid Mechanics*, 123(2–3), 281–285.
-
----
-
-## Development Roadmap
-
-- [ ] Complete coupled solver verification.
-- [ ] Establish second-order temporal convergence.
-- [ ] Complete spatial convergence studies.
-- [ ] Validate constitutive behavior against analytical references.
-- [ ] Validate three-dimensional cylinder-flow benchmarks.
-- [ ] Optimize GPU performance and memory usage.
-- [ ] Release reproducible example simulations.
-- [ ] Complete numerical methodology documentation.
-- [ ] Verify end-to-end automatic differentiation.
-
----
+Benchmark-specific references are given in the corresponding validation directories.
 
 ## License
 
-See the [LICENSE](LICENSE) file for licensing information.
+See [LICENSE](LICENSE).
