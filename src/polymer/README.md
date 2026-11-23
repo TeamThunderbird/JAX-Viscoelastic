@@ -1,4 +1,3 @@
-````markdown
 # Polymer and log-conformation
 
 `polymer.py` contains the conformation transport equation, log-conformation formulation, polymer stress and implicit polymer solve.
