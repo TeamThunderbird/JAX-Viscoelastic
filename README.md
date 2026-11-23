@@ -50,11 +50,7 @@ Mesh coordinates can be supplied nondimensionally or scaled using a reference le
 
 The validation directories contain the case-specific setups and available results. Completed validations apply to the configurations tested; they do not establish stability or accuracy for every mesh and parameter combination.
 
-### Poiseuille: analytical comparison
-
-![Poiseuille validation: comparison with the analytical solution](validation/01_poiseuille_2d/figures/Fig1_analytical.png)
-
-### Poiseuille: order of convergence
+### Order of Convergence (Poiseuille 2D case)
 
 ![Poiseuille validation: error and order of convergence](validation/01_poiseuille_2d/figures/Fig2_order_convergence.png)
 
