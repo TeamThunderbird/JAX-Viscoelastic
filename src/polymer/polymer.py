@@ -313,32 +313,24 @@ def build_polymer(
         return tau
 
 
-    #Reconstruct conformation at faces and evaluate polymer force.
+    #Sum shared face-stress tractions using the divergence theorem.
     @mesh_jit
     def div_tau(tau, *, mesh_data=None):
-        f = 1.0 + jnp.trace(tau, axis1=1, axis2=2)/(L*L)
-        A = (tau + jnp.eye(3)[None,:,:])/f[:,None,None]
-        A_vec = A.reshape(Ncells, 9)
-        A_bc = mesh_data['A_bc']
         op = mesh_data['polymer_operator_gpu']
-        connected = mesh_data['is_connected']
+        bc = tau_stress(mesh_data['A_bc'].reshape(Nfaces,3,3),L,0).reshape(Nfaces,9)
+        values = tau.reshape(Ncells,9)
+        owner = op['E'][0] @ values + op['EB'][0] @ bc
+        neighbour = op['E'][1] @ values + op['EB'][1] @ bc
         weight = mesh_data['interp_weight']
-        A_owner = op['E'][0] @ A_vec + op['EB'][0] @ A_bc
-        A_neigh = op['E'][1] @ A_vec + op['EB'][1] @ A_bc
-        A_inner = weight[:,None]*A_owner + (1.0 - weight)[:,None]*A_neigh
-        A_wall = jnp.where(mesh_data['psi_dirichlet_faces'][:,None], A_bc, A_owner)
-        A_wall = tensor_boundary(A_wall, mesh_data=mesh_data) if coupled_boundary else jnp.where(mesh_data['tensor_symmetry_odd'], 0.0, A_wall)
-        A_face = jnp.where(connected[:,None], A_inner, A_wall)
+        boundary = jnp.where(mesh_data['psi_dirichlet_faces'][:,None],bc,owner)
+        boundary = tensor_boundary(boundary,mesh_data=mesh_data) if coupled_boundary else jnp.where(mesh_data['tensor_symmetry_odd'],0.,boundary)
+        face = jnp.where(mesh_data['is_connected'][:,None],weight[:,None]*owner+(1-weight)[:,None]*neighbour,boundary)
         sf = mesh_data['Sf']
-        gradA = jnp.stack([mesh_data['face_divergence'] @ (A_face*sf[:,j,None]) for j in range(3)], axis=2)
-        gradA = (gradA/mesh_data['cell_volumes'][:,None,None]).reshape(Ncells, 3, 3, 3)
         if PSEUDO_2D:
-            gradA = gradA.at[:,:,:,2].set(0.0)  # front/back planes carry no derivative
-        divA = sum(gradA[:,:,j,j] for j in range(3))
-        grad_trace = sum(gradA[:,j,j,:] for j in range(3))
-        grad_f = (f*f/(L*L - 3.0))[:,None]*grad_trace
-        force = f[:,None]*divA + jnp.einsum('nij,nj->ni', A, grad_f)
-        return force[:,0], force[:,1], force[:,2]
+            sf = sf.at[:,2].set(0.0)
+        traction = jnp.einsum('fij,fj->fi',face.reshape(Nfaces,3,3),sf)
+        force = (mesh_data['face_divergence'] @ traction)/mesh_data['cell_volumes'][:,None]
+        return force[:,0],force[:,1],force[:,2]
 
 
     #Expand the six symmetric components into a tensor.
