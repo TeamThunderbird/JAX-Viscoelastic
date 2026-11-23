@@ -20,15 +20,9 @@ $$
 
 The conformation equation is
 
-$$
-\frac{\partial\mathbf A}{\partial t}
-+\mathbf u\cdot\nabla\mathbf A
-=
-(\nabla\mathbf u)\mathbf A
-+\mathbf A(\nabla\mathbf u)^T
--\frac{f\mathbf A-\mathbf I}{Wi}
-+\mathbf D_A.
-$$
+```math
+\frac{\partial \mathbf A}{\partial t}+\mathbf u\cdot\nabla\mathbf A=(\nabla\mathbf u)\mathbf A+\mathbf A(\nabla\mathbf u)^T-\frac{f\mathbf A-\mathbf I}{Wi}+\mathbf D_A.
+```
 
 The terms represent advection, stretching, relaxation and optional diffusion.
 
