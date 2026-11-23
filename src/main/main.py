@@ -91,7 +91,7 @@ USE_MOMENTUM_CONVECTION = False  # True includes inertia; False gives creeping f
 #Timestep controls
 #==============================================================================
 USE_CFL_DT = True
-USE_ELASTIC_CFL = False  # Include explicit FENE-P wave speeds in the CFL limit.
+USE_ELASTIC_CFL = True  # Include polymer elastic speeds in the CFL limit.
 USE_FENE_DT = True
 USE_EXTENSIBILITY_DT = True  # dt_L proposal; rejection switch is independent.
 USE_LAMBDA_DT = True  # existing eigenvalue-growth rejection limit.
