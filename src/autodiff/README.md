@@ -83,6 +83,10 @@ The script prints the gradient comparisons, recovered Wi, relative parameter err
 
 This result uses transient Oliveira coupling, implicit polymer transport, CUBISTA and no polymer diffusion. Other switch combinations can be checked with the same script but require separate runs.
 
+### Cylinder gradient check
+
+The transient confined-cylinder case also showed agreement between automatic differentiation and centred finite differences. The relative gradient discrepancy decreased from **2.66 × 10⁻⁴** to **2.73 × 10⁻⁶** and **5.26 × 10⁻⁷** as the perturbation size decreased from 0.01 to 0.001 and 0.0001.
+
 ## Loading the code
 
 The supplied isolated `Backprop_Channel.py` loads `derivatives.py` once, after defining the forward functions and before evaluating the initial state. The file uses the solver's existing functions and operator data; it is not a standalone import.
