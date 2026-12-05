@@ -1,4 +1,5 @@
 # JAX-Viscoelastic
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24871054.svg)](https://doi.org/10.5281/zenodo.24871054)
 
 **A differentiable, GPU-accelerated finite-volume solver for three-dimensional incompressible viscoelastic flow on unstructured meshes, built in JAX.**
 
