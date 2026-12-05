@@ -7,6 +7,8 @@ import numpy as np
 import scipy.sparse as sp
 
 
+from backprop.derivatives import implicit_backward
+
 def build_momentum(
     CORRECTION_MAX_BATCHES, CORRECTION_RTOL, INLET_RAMP_TIME, L,
     Ncells, Nfaces, PRESSURE_DRIVEN, Re,
@@ -17,18 +19,22 @@ def build_momentum(
     inlet_velocity, laplacian_momentum_quadratic, mesh_jit, normalise_pressure,
     operators, pressure_drive, pressure_gradient, same_viscous_hierarchy,
     steady_csr, tau_stress, velocity_bcs, velocity_boundary_value,
+    *, ENABLE_BACKPROP=False, ENABLE_DIFFUSION=False,
 ):
-    #Solve the diagonal or coupled face momentum block.
+    #==============================================================================================================
+    #Face momentum and pressure operators
+    #==============================================================================================================
     @mesh_jit
     def face_solve(value, diagonal_scale, identity_scale, *, mesh_data=None):
+        scale = mesh_data['reference_Re']/mesh_data['parameters'][2]
         if not coupled_boundary:
-            return value/(identity_scale + diagonal_scale*mesh_data['faceDiagonal'])
+            return value/(identity_scale + diagonal_scale*(scale*mesh_data['faceDiagonal']))
         rows = mesh_data['blockFaces']
-        diagonal = identity_scale + diagonal_scale*mesh_data['faceDiagonal']
+        diagonal = identity_scale + diagonal_scale*(scale*mesh_data['faceDiagonal'])
         diagonal = jnp.where(mesh_data['velocity_dirichlet_faces'], 1.0, diagonal)
         diagonal = diagonal.at[rows].set(1.0, indices_are_sorted=True, unique_indices=True)
         result = value/diagonal
-        matrix = identity_scale*jnp.eye(3) + diagonal_scale*mesh_data['faceBlock'][rows]
+        matrix = identity_scale*jnp.eye(3) + diagonal_scale*(scale*mesh_data['faceBlock'])[rows]
         normal = mesh_data['normals_oriented_unit'][rows]
         fixed = (mesh_data['slip_faces'] | mesh_data['symmetry_faces'])[rows]
         normal_part = normal[:,:,None]*normal[:,None,:]
@@ -41,39 +47,34 @@ def build_momentum(
         return result.at[rows].set(answer, indices_are_sorted=True, unique_indices=True)
 
 
-    #Apply the face momentum coefficient.
     @mesh_jit
     def face_drag(W, *, mesh_data=None):
+        scale = mesh_data['reference_Re']/mesh_data['parameters'][2]
         if coupled_boundary:
-            return jnp.einsum('fij,fj->fi', mesh_data['faceBlock'], W)
-        return mesh_data['faceDiagonal']*W
+            return jnp.einsum('fij,fj->fi', (scale*mesh_data['faceBlock']), W)
+        return (scale*mesh_data['faceDiagonal'])*W
 
 
-    #Pack cell velocity and pressure into one solve vector.
     def pack_state(v, p):
         return jnp.concatenate((v.reshape(-1), p))
 
 
-    #Recover velocity and pressure from the solve vector.
     def unpack_state(x):
         return (x[:3*Ncells].reshape(Ncells, 3), x[3*Ncells:])
 
 
-    #Evaluate the cell-velocity part of the conservative face flux.
     @mesh_jit
     def velocity_flux_linear(U, *, mesh_data=None):
         uf = jnp.stack([mesh_data['mass_face_matrices'][j] @ U[:,j] for j in range(3)], axis=1)
         return jnp.where(mesh_data['slip_faces'] | mesh_data['symmetry_faces'], 0., jnp.sum(uf*mesh_data['Sf'], axis=1))
 
 
-    #Apply the assembled velocity continuity operator.
     @mesh_jit
     def divergence_velocity_flux(U, *, mesh_data=None):
         velocity_divergence_matrices = mesh_data['velocity_divergence_matrices']
         return sum((velocity_divergence_matrices[j] @ U[:,j] for j in range(3)))
 
 
-    #Apply one velocity multigrid cycle.
     def viscous_vcycle(level, b, hnu, hierarchy, *, mesh_data=None):
         if mesh_data is None:
             mesh_data = operators
@@ -95,9 +96,11 @@ def build_momentum(
         return x + damping*(b - apply(x))/diagonal
 
 
-    #Precondition the stage momentum equation.
     @mesh_jit
     def helmholtz_preconditioner(r, h, *, mesh_data=None):
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         viscous_hierarchies = mesh_data['viscous_hierarchies']
         cell_volumes = mesh_data['cell_volumes']
 
@@ -113,7 +116,6 @@ def build_momentum(
         return x + one(r - lhs_operator_ars(x, h, mesh_data=mesh_data))
 
 
-    #Solve the pressure equation with AMG-preconditioned GMRES.
     @mesh_jit
     def poisson_krylov(rhs, guess, *, mesh_data=None):
         return gmres(lambda p: pressure_poisson(p, mesh_data=mesh_data), rhs, x0=guess,
@@ -121,7 +123,6 @@ def build_momentum(
             solve_method='incremental')[0]
 
 
-    #Solve the stage momentum predictor.
     @mesh_jit
     def predictor_krylov(rhs, guess, h, *, mesh_data=None):
         return gmres(lambda U: lhs_operator_ars(U, h, mesh_data=mesh_data), rhs, x0=guess,
@@ -129,7 +130,6 @@ def build_momentum(
             solve_method='incremental')[0]
 
 
-    #Apply the coupled cell momentum and continuity equations.
     @mesh_jit
     def correction_operator(x, h, *, mesh_data=None):
         v, p = unpack_state(x)
@@ -138,9 +138,11 @@ def build_momentum(
             divergence_velocity_flux(v, mesh_data=mesh_data) + pressure_poisson(p, mesh_data=mesh_data))
 
 
-    #Precondition the coupled velocity-pressure increment.
     @mesh_jit
     def correction_preconditioner(r, h, *, mesh_data=None):
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         row_scale = mesh_data['row_scale']
         rm, rp = unpack_state(r)
         rp = rp/row_scale
@@ -149,7 +151,6 @@ def build_momentum(
         return pack_state(gp + helmholtz_preconditioner(rm - gp, h, mesh_data=mesh_data), p)
 
 
-    #Solve one coupled residual-correction batch.
     @mesh_jit
     def correction_batch(residual, h, *, mesh_data=None):
         row_scale = mesh_data['row_scale']
@@ -165,7 +166,6 @@ def build_momentum(
         return correction_preconditioner(y, h, mesh_data=mesh_data)
 
 
-    #Solve cell pressure on its reference space.
     @mesh_jit
     def cell_pressure_solve(rhs,guess,*,mesh_data=None):
         modes = mesh_data['pressure_modes']
@@ -230,9 +230,11 @@ def build_momentum(
         return project(x), converged, jnp.where(converged, 0, 1)
 
 
-    #Recover endpoint pressure for the cell-velocity path.
     @mesh_jit
     def recover_pressure(U,F,tau,time_n,guess,*,mesh_data=None):
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         U_bc = jnp.stack(velocity_bcs(time_n, mesh_data=mesh_data), axis=1)
         zero = jnp.zeros(Ncells)
         boundary_flux = reconstruct_F(zero, zero, zero, U_bc=U_bc, mesh_data=mesh_data)
@@ -290,7 +292,6 @@ def build_momentum(
         return normalise_pressure(pressure, mesh_data=mesh_data), ok_velocity & ok_pressure
 
 
-    #Read stored endpoint pressure or recover it for an older state.
     def endpoint_pressure(state):
         if len(state) > 21:
             return state[3]
@@ -299,14 +300,12 @@ def build_momentum(
         return pressure
 
 
-    #Apply the implicit stage momentum operator.
     @mesh_jit
     def lhs_operator_ars(U_stage, dt_stage, *, mesh_data=None):
         z = jnp.zeros((Nfaces, 3), dtype=U_stage.dtype)
         return U_stage - dt_stage*momentum_viscosity(U_stage, z, mesh_data=mesh_data)
 
 
-    #Return the momentum predictor and its existing placeholder.
     def momentum_predictor(rhs, U_guess, h, *, mesh_data=None):
         if mesh_data is None:
             mesh_data = operators
@@ -314,11 +313,12 @@ def build_momentum(
         return (U, None)
 
 
-    #Advance the retained momentum and explicit-polymer stage path.
     def momentum_stage(F, u_base, v_base, w_base, p_old, psi11, psi12, psi13, psi21, psi22, psi23, psi31, psi32, psi33, 
                        tau_n, An, eigvals_A, R_A, beta, Re, Wi, dt, i, v_cache, time_n=0.0, *, mesh_data=None):
         if mesh_data is None:
             mesh_data = operators
+        _, L, _, mus, mup, Sc = mesh_data['parameters']
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         A_inv_velocity = mesh_data['A_inv_velocity']
         velocity_dirichlet_faces = mesh_data['velocity_dirichlet_faces']
         velocity_neumann_faces = mesh_data['velocity_neumann_faces']
@@ -407,7 +407,6 @@ def build_momentum(
         return (U2[:,0], U2[:,1], U2[:,2], p_weighted, F2, Psi2, A2, eig2, R2, tau_stress(A2, L, i), diagnostics, v2)
 
 
-    #Apply one pressure multigrid cycle.
     def amg_vcycle(level, b, *, mesh_data=None):
         if mesh_data is None:
             mesh_data = operators
@@ -426,20 +425,17 @@ def build_momentum(
         return x + pressure_level_damping[level]*(b - pressure_levels_gpu[level] @ x)/d
 
 
-    #Apply the pressure hierarchy.
     @mesh_jit
     def pressure_amg_preconditioner(r, *, mesh_data=None):
         return amg_vcycle(0, r, mesh_data=mesh_data)
 
 
-    #Apply the assembled pressure matrix.
     @mesh_jit
     def pressure_poisson(phi, *, mesh_data=None):
         pressure_poisson_matrix = mesh_data['pressure_poisson_matrix']
         return pressure_poisson_matrix @ phi
 
 
-    #Solve pressure with a supplied or zero initial guess.
     def poisson_solve(rhs, guess=None):
         if guess is None:
             guess = jnp.zeros_like(rhs)
@@ -447,7 +443,6 @@ def build_momentum(
         return p
 
 
-    #Reconstruct the face flux or apply its pressure correction.
     @mesh_jit
     def reconstruct_F(u, v, w, phi=None, h=None, Gphi=None, Hphi=None, F_pred=None, face_flux=None, U_bc=None, *, mesh_data=None):
         if phi is None:
@@ -463,10 +458,12 @@ def build_momentum(
         return F_pred - h*(mesh_data['pressure_face_matrix'] @ phi)
 
 
-    #Correct cell velocity, face flux and stage pressure together.
-    def coupled_pressure_correction(U_pred, h, p_guess, v_guess, U_ref, F_ref,
-                                    U_bc_pred=None, U_bc_ref=None, pressure_step=None,
-                                    return_status=False, *, mesh_data=None):
+    #==============================================================================================================
+    #Coupled pressure correction and its backward rule
+    #==============================================================================================================
+    def coupledPressureCorrectionNative(U_pred, h, p_guess, v_guess, U_ref, F_ref,U_bc_pred=None, U_bc_ref=None, pressure_step=None,
+                                        return_status=False, *, mesh_data=None, return_solution=False):
+
         if mesh_data is None:
             mesh_data = operators
         p_guess = normalise_pressure(p_guess, mesh_data=mesh_data)
@@ -524,10 +521,158 @@ def build_momentum(
             )
 
         jax.lax.cond(~converged, report_failure, lambda _: None, None)
+        if return_solution:
+            return result + (jnp.asarray(converged),), best_solution
         return result + (jnp.asarray(converged),) if return_status else result
 
 
-    #Prepare the cell and face momentum coefficients.
+    @mesh_jit
+    def adjoint_correction_preconditioner(r, h, *, mesh_data=None):
+        modes = mesh_data['pressure_modes']
+        rows = mesh_data['pressure_gauge_rows']
+        left = mesh_data['pressure_left_modes']
+
+        def inverse(rhs):
+            rm, rp = unpack_state(rhs)
+            if modes.shape[1]:
+                reference = jnp.linalg.solve(left.T @ modes, left.T @ rp)
+                rp = rp - modes @ reference
+            v, phi = unpack_state(correction_preconditioner(pack_state(rm, mesh_data['row_scale']*rp), h, mesh_data=mesh_data))
+            phi = phi - modes @ (rows @ phi)
+            if modes.shape[1]:
+                phi = phi + modes @ reference
+            return pack_state(v, phi)
+
+        transpose_inverse = jax.linear_transpose(inverse, jnp.zeros_like(r))
+        return transpose_inverse(r)[0]
+
+
+    @mesh_jit
+    def coupledPressureCorrectionResidual(z, x, *, mesh_data=None):
+        U_pred, h, p_guess, U_bc_pred, pressure_dt, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        F_pred = reconstruct_F(U_pred[:,0], U_pred[:,1], U_pred[:,2], U_bc=U_bc_pred, mesh_data=mesh_data)
+        rhs = pack_state(jnp.zeros_like(U_pred), -(mesh_data['face_divergence'] @ F_pred)/h)
+        momentum, mass = unpack_state(correction_operator(z, h, mesh_data=mesh_data) - rhs)
+        _, phi = unpack_state(z)
+        mass = mass + mesh_data['pressure_modes'] @ (mesh_data['pressure_gauge_rows'] @ phi)
+        return pack_state(momentum, mass)
+
+
+    @mesh_jit
+    def coupledPressureCorrectionValues(z, x, *, mesh_data=None):
+        U_pred, h, p_guess, U_bc_pred, pressure_dt, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        p_guess = normalise_pressure(p_guess, mesh_data=mesh_data)
+        dU_viscous, phi = unpack_state(z)
+        F_pred = reconstruct_F(U_pred[:,0], U_pred[:,1], U_pred[:,2], U_bc=U_bc_pred, mesh_data=mesh_data)
+        grad_phi = pressure_gradient(phi, mesh_data=mesh_data)
+        U_new = U_pred + h*(dU_viscous - grad_phi)
+        F_new = reconstruct_F(U_pred[:,0], U_pred[:,1], U_pred[:,2], phi=phi, h=h,
+            F_pred=F_pred + h*velocity_flux_linear(dU_viscous, mesh_data=mesh_data), mesh_data=mesh_data)
+        p_new = normalise_pressure(p_guess + (h/pressure_dt)*phi, mesh_data=mesh_data)
+        Gp_new = pressure_gradient(p_new, p_face_bc=mesh_data['p_bc'], mesh_data=mesh_data)
+        return U_new, p_new, F_new, Gp_new, dU_viscous
+
+
+    @jax.custom_vjp
+    def coupledPressureCorrectionAD(x, v_guess, references, mesh_data):
+        U_pred, h, p_guess, U_bc_pred, pressure_dt, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        U_ref, F_ref, U_bc_ref = references
+        result, _ = coupledPressureCorrectionNative(U_pred, h, p_guess, v_guess, U_ref, F_ref,
+            U_bc_pred, U_bc_ref, pressure_dt, True, mesh_data=mesh_data, return_solution=True)
+        return result
+
+
+    def coupledPressureCorrectionForward(x, v_guess, references, mesh_data):
+        U_pred, h, p_guess, U_bc_pred, pressure_dt, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        U_ref, F_ref, U_bc_ref = references
+        result, z = coupledPressureCorrectionNative(U_pred, h, p_guess, v_guess, U_ref, F_ref,
+            U_bc_pred, U_bc_ref, pressure_dt, True, mesh_data=mesh_data, return_solution=True)
+        v, phi = unpack_state(z)
+        z = pack_state(v, normalise_pressure(phi, mesh_data=mesh_data))
+        return result, (z, x, mesh_data, result[-1])
+
+
+    def coupledPressureCorrectionBackward(saved, gradients):
+        z, x, mesh_data, ok = saved
+        _, h, _, _, _, _ = x
+
+        #Outputs depend directly on the predictor/pressure and indirectly through the solve.
+        _, pull_values = jax.vjp(lambda z, x: coupledPressureCorrectionValues(z, x, mesh_data=mesh_data), z, x)
+        grad_z, direct_x = pull_values(gradients[:5])
+        residual = lambda z, x: coupledPressureCorrectionResidual(z, x, mesh_data=mesh_data)
+        M = lambda r: adjoint_correction_preconditioner(r, h, mesh_data=mesh_data)
+        implicit_x, converged, error = implicit_backward(residual, z, x, grad_z, M=M, return_status=True)
+        grad_x = jax.tree.map(lambda direct, implicit: jnp.where(ok & converged, direct + implicit, jnp.nan), direct_x, implicit_x)
+        return grad_x, None, None, None
+
+
+    coupledPressureCorrectionAD.defvjp(coupledPressureCorrectionForward, coupledPressureCorrectionBackward)
+
+
+    def coupled_pressure_correction(U_pred, h, p_guess, v_guess, U_ref, F_ref,
+                                    U_bc_pred=None, U_bc_ref=None, pressure_step=None,
+                                    return_status=False, *, mesh_data=None):
+        if mesh_data is None:
+            mesh_data = operators
+        if not ENABLE_BACKPROP:
+            return coupledPressureCorrectionNative(U_pred, h, p_guess, v_guess, U_ref, F_ref,
+                U_bc_pred, U_bc_ref, pressure_step, return_status, mesh_data=mesh_data)
+
+        pressure_dt = h if pressure_step is None else pressure_step
+        x = (U_pred, h, p_guess, U_bc_pred, pressure_dt, mesh_data['parameters'])
+        result = coupledPressureCorrectionAD(x, v_guess, (U_ref, F_ref, U_bc_ref), mesh_data)
+        return result if return_status else result[:5]
+
+
+    @mesh_jit
+    def adjoint_pressure_preconditioner(r, *, mesh_data=None):
+        modes = mesh_data['pressure_modes']
+        rows = mesh_data['pressure_gauge_rows']
+        left = mesh_data['pressure_left_modes']
+
+        def inverse(rhs):
+            if modes.shape[1]:
+                reference = jnp.linalg.solve(left.T @ modes, left.T @ rhs)
+                rhs = rhs - modes @ reference
+            p = pressure_amg_preconditioner(rhs, mesh_data=mesh_data)
+            p = p - modes @ (rows @ p)
+            return p + modes @ reference if modes.shape[1] else p
+
+        transpose_inverse = jax.linear_transpose(inverse, jnp.zeros_like(r))
+        return transpose_inverse(r)[0]
+
+
+    @mesh_jit
+    def adjoint_fluid_preconditioner(r, h, *, mesh_data=None):
+        modes = mesh_data['pressure_modes']
+        rows = mesh_data['pressure_gauge_rows']
+        left = mesh_data['pressure_left_modes']
+
+        def inverse(rhs):
+            rm, rp = unpack_state(rhs)
+            if modes.shape[1]:
+                reference = jnp.linalg.solve(left.T @ modes, left.T @ rp)
+                rp = rp - modes @ reference
+            value = correction_preconditioner(pack_state(rm, mesh_data['row_scale']*rp), h, mesh_data=mesh_data)
+            v, p = unpack_state(value)
+            u = v - pressure_gradient(p, mesh_data=mesh_data)
+            p = p/h
+            p = p - modes @ (rows @ p)
+            if modes.shape[1]:
+                p = p + modes @ reference
+            return pack_state(u, p)
+
+        transpose_inverse = jax.linear_transpose(inverse, jnp.zeros_like(r))
+        return transpose_inverse(r)[0]
+
+
+    #==============================================================================================================
+    #Oliveira face momentum coefficients
+    #==============================================================================================================
     def buildFaceMomentum(mesh):
         diagonal = []
         for op in mesh['velocity_operators_gpu']:
@@ -562,7 +707,6 @@ def build_momentum(
         return result
 
 
-    #Interpolate cell vectors and optional boundary values to faces.
     @mesh_jit
     def faceAverage(U, Ubc=None, *, mesh_data=None):
         value = jnp.stack([mesh_data['mass_face_matrices'][j] @ U[:,j] for j in range(3)], axis=1)
@@ -571,7 +715,6 @@ def build_momentum(
         return value
 
 
-    #Apply prescribed face velocity and impermeability.
     @mesh_jit
     def faceBoundary(W, Ubc, *, mesh_data=None):
         W = jnp.where(mesh_data['velocity_dirichlet_faces'], Ubc, W)
@@ -581,7 +724,6 @@ def build_momentum(
         return W
 
 
-    #Match the interpolated pressure gradient to the Ham normal flux.
     @mesh_jit
     def facePressure(p, pbc=None, *, mesh_data=None):
         Gp = pressure_gradient(p, p_face_bc=pbc, mesh_data=mesh_data)
@@ -597,31 +739,30 @@ def build_momentum(
         return average + d*((normal - jnp.sum(average*sf, axis=1))/jnp.sum(sf*d, axis=1))[:,None]
 
 
-    #Apply the face coefficient to interpolated cell momentum.
     @mesh_jit
     def faceWeighted(U, *, mesh_data=None):
+        scale = mesh_data['reference_Re']/mesh_data['parameters'][2]
         value = faceAverage(U, mesh_data=mesh_data)
         if coupled_boundary:
-            return jnp.einsum('fij,fj->fi', mesh_data['faceBlock'], value)
-        return mesh_data['faceDiagonal']*value
+            return jnp.einsum('fij,fj->fi', (scale*mesh_data['faceBlock']), value)
+        return (scale*mesh_data['faceDiagonal'])*value
 
 
-    #Evaluate the steady Oliveira face velocity.
     @mesh_jit
     def steadyFace(U, p, Ubc=None, *, mesh_data=None):
+        scale = mesh_data['reference_Re']/mesh_data['parameters'][2]
         Ubc = mesh_data['velocity_bc_values'] if Ubc is None else Ubc
         Gp = pressure_gradient(p, p_face_bc=mesh_data['p_bc'], mesh_data=mesh_data)
         value = faceWeighted(U, mesh_data=mesh_data) + faceAverage(Gp, mesh_data=mesh_data)
         value = value - facePressure(p, mesh_data['p_bc'], mesh_data=mesh_data)
         if coupled_boundary:
             return faceBoundary(face_solve(value, 1.0, 0.0, mesh_data=mesh_data), Ubc, mesh_data=mesh_data)
-        denominator = mesh_data['faceDiagonal']
+        denominator = (scale*mesh_data['faceDiagonal'])
         free = ~mesh_data['velocity_dirichlet_faces']
         value = value/jnp.where(free & (denominator != 0.0), denominator, 1.0)
         return faceBoundary(value, Ubc, mesh_data=mesh_data)
 
 
-    #Prepare independent face history for the existing state layout.
     def prepareState(state, *, mesh_data=None):
         mesh = operators if mesh_data is None else mesh_data
         if USE_OLIVEIRA and len(state) == 22:
@@ -634,7 +775,6 @@ def build_momentum(
         return state
 
 
-    #Evaluate the stage face velocity from its history and current fields.
     @mesh_jit
     def faceStageVelocity(U, p, knownU, knownW, h, Ubc, *, mesh_data=None):
         value = knownW - faceAverage(knownU, mesh_data=mesh_data)
@@ -644,7 +784,6 @@ def build_momentum(
         return faceBoundary(face_solve(value, h, 1.0, mesh_data=mesh_data), Ubc, mesh_data=mesh_data)
 
 
-    #Evaluate a homogeneous stage face increment.
     @mesh_jit
     def faceStageChange(U, p, h, *, mesh_data=None):
         Gp = pressure_gradient(p, mesh_data=mesh_data)
@@ -654,7 +793,6 @@ def build_momentum(
         return faceBoundary(face_solve(value, h, 1.0, mesh_data=mesh_data), zero, mesh_data=mesh_data)
 
 
-    #Apply the face-coupled momentum and continuity equations.
     @mesh_jit
     def faceCorrection(x, h, *, mesh_data=None):
         v, p = unpack_state(x)
@@ -665,7 +803,6 @@ def build_momentum(
         return pack_state(first, second)
 
 
-    #Solve one face-coupled residual-correction batch.
     @mesh_jit
     def faceCorrectionBatch(rhs, h, *, mesh_data=None):
         scale = mesh_data['row_scale']
@@ -686,8 +823,10 @@ def build_momentum(
         return jax.lax.cond(length > 0., solve, lambda _: jnp.zeros_like(rhs), None)
 
 
-    #Solve the stage momentum and conservative face continuity equations.
-    def solveFaceStage(knownU, knownW, h, guess, Uguess, vguess, Ubc, *, mesh_data=None):
+    #==============================================================================================================
+    #Face stage solve and its backward rule
+    #==============================================================================================================
+    def solveFaceStageNative(knownU, knownW, h, guess, Uguess, vguess, Ubc, *, mesh_data=None):
         if mesh_data is None:
             mesh_data = operators
         guess = normalise_pressure(guess, mesh_data=mesh_data)
@@ -737,10 +876,68 @@ def build_momentum(
         return U, p, F, W, v, ok
 
 
-    #Apply the complete implicit linear viscosity operator.
+    @mesh_jit
+    def faceStageResidual(z, x, h, *, mesh_data=None):
+        U, p = unpack_state(z)
+        knownU, knownW, Ubc, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        W = faceStageVelocity(U, p, knownU, knownW, h, Ubc, mesh_data=mesh_data)
+        F = jnp.sum(W*mesh_data['Sf'], axis=1)
+        boundary = momentum_viscosity(jnp.zeros_like(U), Ubc, mesh_data=mesh_data)
+        momentum = (lhs_operator_ars(U, h, mesh_data=mesh_data) - knownU - h*boundary + h*pressure_gradient(p, p_face_bc=mesh_data['p_bc'], mesh_data=mesh_data))
+        mass = (mesh_data['face_divergence'] @ F + mesh_data['pressure_modes'] @ (mesh_data['pressure_gauge_rows'] @ p))
+        return pack_state(momentum, mass)
+
+
+    @jax.custom_vjp
+    def solveFaceStageAD(x, h, guesses, mesh_data):
+        knownU, knownW, Ubc, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        guess, Uguess, vguess = guesses
+        U, p, _, _, v, ok = solveFaceStageNative(knownU, knownW, h, guess, Uguess, vguess, Ubc, mesh_data=mesh_data)
+        return pack_state(U, p), v, ok
+
+
+    def solveFaceStageForward(x, h, guesses, mesh_data):
+        z, v, ok = solveFaceStageAD(x, h, guesses, mesh_data)
+        return (z, v, ok), (z, x, h, mesh_data, ok)
+
+
+    def solveFaceStageBackward(saved, gradients):
+        z, x, h, mesh_data, ok = saved
+        grad_z, _, _ = gradients
+        residual = lambda z, x: faceStageResidual(z, x, h, mesh_data=mesh_data)
+        M = lambda r: adjoint_fluid_preconditioner(r, h, mesh_data=mesh_data)
+        grad_x, converged, error = implicit_backward(residual, z, x, grad_z, M=M, return_status=True)
+        grad_x = jax.tree.map(lambda grad: jnp.where(ok & converged, grad, jnp.nan), grad_x)
+        return grad_x, None, None, None
+
+
+    solveFaceStageAD.defvjp(solveFaceStageForward, solveFaceStageBackward)
+
+
+    def solveFaceStage(knownU, knownW, h, guess, Uguess, vguess, Ubc, *, mesh_data=None):
+
+        if mesh_data is None:
+            mesh_data = operators
+        if not ENABLE_BACKPROP:
+            return solveFaceStageNative(knownU, knownW, h, guess, Uguess, vguess, Ubc, mesh_data=mesh_data)
+
+        x = (knownU, knownW, Ubc, mesh_data['parameters'])
+        guesses = (guess, Uguess, vguess)
+        z, v, ok = solveFaceStageAD(x, h, guesses, mesh_data)
+        U, p = unpack_state(z)
+        W = faceStageVelocity(U, p, knownU, knownW, h, Ubc, mesh_data=mesh_data)
+        F = jnp.sum(W*mesh_data['Sf'], axis=1)
+        return U, p, F, W, v, ok
+
+
     @mesh_jit
     def momentum_viscosity(U, Ubc, *, mesh_data=None):
         """Unchanged linear block (L-(1-beta)K)/Re, evaluated at one ARS stage."""
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         K = jnp.stack(
             [mesh_data['velocity_operators_gpu'][j]['K'] @ U[:,j] + mesh_data['velocity_operators_gpu'][j]['KB'] @ Ubc[:,j] for j in range(3)],
             axis=1
@@ -750,9 +947,11 @@ def build_momentum(
         return (laplacian_momentum_quadratic(U, Ubc, mesh_data=mesh_data) - (1. - beta)*K)/Re
 
 
-    #Evaluate polymer force, optional advection and imposed forcing.
     @mesh_jit
     def explicitMomentum(U, F, tau, Ubc, *, mesh_data=None):
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         value = ((1. - beta)/(Re*Wi))*jnp.stack(div_tau(tau, mesh_data=mesh_data), axis=1)
         if USE_MOMENTUM_CONVECTION:
             value = value - divergence_advection(F, mesh_data['A_inv_velocity'], U, Ubc, mesh_data['velocity_dirichlet_faces'],
@@ -760,7 +959,6 @@ def build_momentum(
         return value + pressure_drive
 
 
-    #Evaluate the implicit face momentum right-hand side.
     @mesh_jit
     def faceRhs(U, W, p, Ubc, *, mesh_data=None):
         viscous = momentum_viscosity(U, Ubc, mesh_data=mesh_data)
@@ -769,9 +967,11 @@ def build_momentum(
         return value
 
 
-    #Solve face pressure and check the true equation residual.
+    #==============================================================================================================
+    #Endpoint pressure solve and its backward rule
+    #==============================================================================================================
     @mesh_jit
-    def compactPressure(rhs, guess, *, mesh_data=None):
+    def compactPressureNative(rhs, guess, *, mesh_data=None):
         guess = normalise_pressure(guess, mesh_data=mesh_data)
         closed = mesh_data['pressure_modes'].shape[1] != 0
         if closed:
@@ -812,7 +1012,47 @@ def build_momentum(
         return normalise_pressure(p, mesh_data=mesh_data), ok
 
 
-    #Recover endpoint pressure from the face momentum balance.
+    def compactPressureResidual(p, rhs, mesh_data):
+        modes = mesh_data['pressure_modes']
+        rows = mesh_data['pressure_gauge_rows']
+        left = mesh_data['pressure_left_modes']
+
+        if modes.shape[1]:
+            reference = jnp.linalg.solve(left.T @ modes, left.T @ rhs)
+            rhs = rhs - modes @ reference
+        return (pressure_poisson(p, mesh_data=mesh_data) + modes @ (rows @ p) - rhs)
+
+
+    @jax.custom_vjp
+    def compactPressureAD(rhs, guess, mesh_data):
+        return compactPressureNative(rhs, guess, mesh_data=mesh_data)
+
+
+    def compactPressureForward(rhs, guess, mesh_data):
+        p, ok = compactPressureNative(rhs, guess, mesh_data=mesh_data)
+        return (p, ok), (p, rhs, mesh_data, ok)
+
+
+    def compactPressureBackward(saved, gradients):
+        p, rhs, mesh_data, ok = saved
+        pressure_gradient, _ = gradients
+        residual = lambda p, rhs: compactPressureResidual(p, rhs, mesh_data)
+        M = lambda r: adjoint_pressure_preconditioner(r, mesh_data=mesh_data)
+        rhs_gradient, converged, error = implicit_backward(residual, p, rhs, pressure_gradient, M=M, return_status=True)
+        rhs_gradient = jnp.where(ok & converged, rhs_gradient, jnp.nan)
+        return rhs_gradient, None, None
+
+
+    compactPressureAD.defvjp(compactPressureForward, compactPressureBackward)
+
+
+    @mesh_jit
+    def compactPressure(rhs, guess, *, mesh_data=None):
+        if ENABLE_BACKPROP:
+            return compactPressureAD(rhs, guess, mesh_data)
+        return compactPressureNative(rhs, guess, mesh_data=mesh_data)
+
+
     @mesh_jit
     def recoverFacePressure(U, F, W, tau, time_n, guess, *, mesh_data=None):
         Ubc = jnp.stack(velocity_bcs(time_n, mesh_data=mesh_data), axis=1)
