@@ -4,7 +4,7 @@ This folder contains the solver's custom derivatives and a small parameter-recov
 
 | File | Contents |
 | --- | --- |
-| `derivatives.py` | Backward rules for the fluid, pressure and polymer solves, plus analytical tensor derivatives |
+| `derivatives.py` | Shared implicit backward solve and tensor derivative formulas |
 | `check_backprop.py` | Checks the Wi gradient against finite differences, then recovers Wi from synthetic data |
 
 ## Differentiating the solves
@@ -61,7 +61,7 @@ Run from the directory containing the solver and mesh:
 python backprop/check_backprop.py
 ```
 
-Set the mesh, boundaries and numerical switches in `Backprop_Channel.py`, with `ENABLE_BACKPROP=True`.
+Set the mesh, boundaries and numerical switches in `main.py`, with `ENABLE_BACKPROP=True`.
 
 The tester uses the configured Wi to generate a synthetic target. It advances 10 fixed timesteps of 0.001 and records the final conformation trace in each cell. Every evaluation starts from the same initial state; the production time loop is not run.
 
@@ -83,12 +83,12 @@ The script prints the gradient comparisons, recovered Wi, relative parameter err
 
 This result uses transient Oliveira coupling, implicit polymer transport, CUBISTA and no polymer diffusion. Other switch combinations can be checked with the same script but require separate runs.
 
-### Cylinder gradient check
+## Modular solver connection
 
-The transient confined-cylinder case also showed agreement between automatic differentiation and centred finite differences. The relative gradient discrepancy decreased from **2.66 × 10⁻⁴** to **2.73 × 10⁻⁶** and **5.26 × 10⁻⁷** as the perturbation size decreased from 0.01 to 0.001 and 0.0001.
+`main.py` defines the backprop settings and supplies the runtime parameter vector to the existing module builders. Its entries are `Wi`, `L`, `Re`, `mus`, `mup` and `Sc`. The viscosity fraction is calculated as `mus/(mus + mup)`.
 
-## Loading the code
+`polymer.py` registers the tensor and implicit polymer backward rules. `momentum.py` registers the fluid and pressure backward rules. These rules stay beside the local functions they differentiate; both modules import the shared maths from `backprop/derivatives.py`.
 
-The supplied isolated `Backprop_Channel.py` loads `derivatives.py` once, after defining the forward functions and before evaluating the initial state. The file uses the solver's existing functions and operator data; it is not a standalone import.
+`timestepper.py` supplies `fixed_run`. The tester calls this prescribed trajectory directly, regardless of the production driver's `DYNAMIC_LOOP` setting. In a normal simulation, `DYNAMIC_LOOP=True` retains adaptive stepping; `False` selects `FIXED_DT` and `FIXED_STEPS`.
 
-Function names, signatures and equations are retained. This folder packages the derivative code from the supplied transient source; it does not add the separate steady adjoint to that source.
+This update connects the tested transient derivative path. The existing steady forward solver remains separate; its implicit adjoint is not added by this module update.
