@@ -90,13 +90,22 @@ def build_laplacian(
         return result[:,0] if scalar else result
 
     #Reshape conformation into nine components, apply the quadratic Laplacian and restore tensor storage.
-    @jax.jit
-    def laplacian_A(A):
+    @mesh_jit
+    def laplacian_A(A, *, mesh_data=None):
         A_vec = A.reshape(Ncells, 9)
-        A_bc = conformation_bc.reshape(Nfaces, 3, 3)
-        lapA_vec = laplacian_quadratic(A_vec, q_polymer, A_bc.reshape(Nfaces, 9), psi_dirichlet_faces, psi_neumann_faces,
-            jnp.zeros((Nfaces, 9), dtype=A.dtype))
+        op = mesh_data['polymer_operator_gpu']
+        if 'L' in op:
+            result = op['L'] @ A_vec + op['LB'] @ mesh_data['A_bc']
+            if 'JS' in op:
+                flux = op['JS'] @ A_vec + op['JSB'] @ mesh_data['A_bc']
+                flux = flux - tensor_boundary(flux, mesh_data=mesh_data)
+                result = result + (mesh_data['face_divergence'] @ flux)/mesh_data['cell_volumes'][:,None]
+            return result.reshape(Ncells, 3, 3)
+        A_bc = mesh_data['A_bc'].reshape(Nfaces, 3, 3)
+        lapA_vec = laplacian_quadratic(A_vec, mesh_data['q_polymer'], A_bc.reshape(Nfaces, 9), mesh_data['psi_dirichlet_faces'], mesh_data['psi_neumann_faces'],
+            jnp.zeros((Nfaces, 9), dtype=A.dtype), mesh_data=mesh_data)
         return lapA_vec.reshape(Ncells, 3, 3)
+
 
     return (
         laplacian_momentum_quadratic, laplacian_quadratic, laplacian_A,
