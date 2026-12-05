@@ -88,6 +88,14 @@ STEADY_OUTPUT_FILE = 'Oliveira_ConfinedCylinder_viscoelastic.vtu'
 USE_MOMENTUM_CONVECTION = False  # True includes inertia; False gives creeping flow.
 
 #==============================================================================
+#Backpropagation and fixed-step trajectories
+#==============================================================================
+ENABLE_BACKPROP = True
+DYNAMIC_LOOP = True
+FIXED_DT = 1e-3
+FIXED_STEPS = 10
+
+#==============================================================================
 #Timestep controls
 #==============================================================================
 USE_CFL_DT = True
@@ -120,11 +128,14 @@ REPORT_INTERVAL = 20  # Positive integer; 1 prints every accepted timestep.
 #==============================================================================
 mus = 0.23 #solvent viscosity
 mup = 0.07 #polymer viscosity
-beta = 0.59 
+beta = mus/(mus + mup) 
 
 ENABLE_DIFFUSION = False
 Gamma_psi = 0.0
 kMAD = beta / (Re * Sc) if ENABLE_DIFFUSION else 0.0
+parameters = jnp.asarray([Wi, L, Re, mus, mup, Sc], dtype=jnp.float64)
+DEFAULT_PARAMETERS = parameters
+
 
 #==============================================================================
 #Linear solve controls
@@ -448,6 +459,7 @@ operators.update(face_covariance=jnp.asarray(face_covariance), q_internal=q_inte
 operators.update(p_bc=p_bc, pressure_face_boundary=device_csr(pressure_face_bc_cpu), q_pressure=q_pressure, q_ai=q_ai, q_ids=q_ids,
     q_bf=q_bf, q_h=q_h)
 operators.update(lid_faces=lid_faces, lid_profile=lid_profile)
+operators.update(parameters=parameters, reference_Re=Re)
 
 (
     mesh_jit, velocity_boundary_value, velocity_face_values,
@@ -513,6 +525,7 @@ from polymer import build_polymer
     delta, divergence_advection, eps, gamma,
     gradient, kMAD, laplacian_A, mesh_jit,
     operators, psi_dirichlet_faces, psi_neumann_faces, tensor_boundary,
+    ENABLE_BACKPROP=ENABLE_BACKPROP, ENABLE_DIFFUSION=ENABLE_DIFFUSION, DEFAULT_PARAMETERS=DEFAULT_PARAMETERS, laplacian_quadratic=laplacian_quadratic,
 )
 
 from output import build_restart, build_output
@@ -549,6 +562,7 @@ from momentum import build_momentum
     inlet_velocity, laplacian_momentum_quadratic, mesh_jit, normalise_pressure,
     operators, pressure_drive, pressure_gradient, same_viscous_hierarchy,
     steady_csr, tau_stress, velocity_bcs, velocity_boundary_value,
+    ENABLE_BACKPROP=ENABLE_BACKPROP, ENABLE_DIFFUSION=ENABLE_DIFFUSION,
 )
 
 #==============================================================================
@@ -558,7 +572,7 @@ from timestepper import build_timestepper
 
 (
     timestep, adaptive_dt, accept_or_reject,
-    advanceStages,
+    advanceStages, fixed_run,
 ) = build_timestepper(
     CFL_max, L, Ncells, PSEUDO_2D,
     Re, USE_CFL_DT, USE_ELASTIC_CFL, USE_EXTENSIBILITY_DT,
@@ -571,6 +585,7 @@ from timestepper import build_timestepper
     normalise_pressure, operators, polymerMatrix, polymerValues,
     polymerVector, pressure_gradient, recoverFacePressure, recover_pressure,
     solveFaceStage, tau_stress, velocity_bcs,
+    ENABLE_DIFFUSION=ENABLE_DIFFUSION,
 )
 
 (
@@ -837,7 +852,12 @@ if not (USE_STEADY_INITIALISATION and STEADY_ONLY):
         time_hist, timestep, traceA_hist, umax_hist,
         vmax_hist, wmax_hist,
     )
-    scan_carry = scan_run(scan_carry, operators)
+    if DYNAMIC_LOOP:
+        scan_carry = scan_run(scan_carry, operators)
+    else:
+        state, fixed_diagnostics = fixed_run(state, jnp.asarray(FIXED_DT), FIXED_STEPS, mesh_data=operators)
+        scan_carry = (state, scan_carry[1] + FIXED_STEPS*FIXED_DT, scan_carry[2] + FIXED_STEPS,
+            scan_carry[3], jnp.asarray(FIXED_DT), jnp.asarray(FIXED_DT), scan_carry[6], scan_carry[7], scan_carry[8], scan_carry[9])
 jax.block_until_ready(scan_carry)
 jax.effects_barrier()  # Finish snapshots, logs and history before final output.
 state, t, i, An_prev, dt_prev, dt, retry_cap, next_save_time, snapshot_id, scan_stopped = scan_carry
