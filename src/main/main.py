@@ -48,6 +48,12 @@ Uin = 1.0
 Vin = 0.0
 Win = 0.0
 INLET_RAMP_TIME = 0.0
+INLET_PROFILE = "parabolic"  # "uniform" or the existing y-parabolic profile.
+
+LID_VELOCITY = (1.0, 0.0, 0.0)
+LID_PROFILE = "uniform"  # "uniform" or "smooth".
+LID_PROFILE_AXIS = 0     # Coordinate along the wall for the smooth profile.
+LID_RAMP_TIME = 0.0
 PRESSURE_DRIVEN = False
 dpdx = -1.0  # nondimensional imposed streamwise pressure gradient
 pressure_drive = jnp.array([-dpdx,0.0,0.0]) if PRESSURE_DRIVEN else jnp.zeros(3)
@@ -212,7 +218,9 @@ from boundary import build_boundaries
     face_centroids, face_entries, inlet_faces, is_connected,
     lid_faces, normals_oriented_unit, outlet_faces, periodic_faces,
     points, slip_faces, symmetry_faces, wall_faces,
-    DEVELOPED_POLYMER_INLET=DEVELOPED_POLYMER_INLET,
+    DEVELOPED_POLYMER_INLET=DEVELOPED_POLYMER_INLET, INLET_PROFILE=INLET_PROFILE,
+    LID_VELOCITY=LID_VELOCITY, LID_PROFILE=LID_PROFILE, LID_PROFILE_AXIS=LID_PROFILE_AXIS,
+    LID_RAMP_TIME=LID_RAMP_TIME,
 )
 
 #==============================================================================
@@ -626,6 +634,11 @@ for name in (
     boundaryHash.update(np.asarray(operators[name]).tobytes())
 boundaryHash.update(np.asarray([Uin,Vin,Win,INLET_RAMP_TIME,PRESSURE_DRIVEN,USE_PERIODIC_BCS]).tobytes())
 boundaryHash.update(np.asarray(pressure_drive).tobytes())
+if bool(jnp.any(lid_faces)):
+    boundaryHash.update(np.asarray([*LID_VELOCITY, LID_RAMP_TIME, LID_PROFILE_AXIS]).tobytes())
+    boundaryHash.update(LID_PROFILE.encode())
+if bool(jnp.any(inlet_open)) and INLET_PROFILE != "parabolic":
+    boundaryHash.update(INLET_PROFILE.encode())
 boundaryHash.update(b"face-centroid velocity flux v1")
 boundaryHash.update(b"overdetermined quadratic WLS v1")
 legacyBoundarySignature = boundaryHash.hexdigest()
