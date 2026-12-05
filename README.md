@@ -105,12 +105,16 @@ The numerical sections and their mathematical descriptions are organised under `
 - Time integration and steady solving.
 - Automatic differentiation.
 
-## Contributing
+## Project status
 
-Fork the repository, create a branch and submit a pull request. Include a reproducible example or relevant validation results with numerical changes.
+The core solver implementation is established and has been tested across channel flow, lid-driven cavity, planar contraction, single-cylinder and double-cylinder geometries, using planar and three-dimensional meshes.
 
-Questions and bug reports are welcome through GitHub Issues.
+Automatic differentiation has been verified against finite differences, with synthetic recovery of Wi demonstrated in a transient channel case. Validation results apply to the configurations tested.
 
-## License
+Development is continuing on:
 
-See [LICENSE](LICENSE).
+- Additional explicit time-integration options, including RK2 and RK3.
+- Documentation and example organisation.
+- Verification of installation and execution from a fresh clone.
+
+The source implementation is substantially complete, while the documentation and setup instructions are still being refined.
