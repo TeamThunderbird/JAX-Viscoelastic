@@ -10,8 +10,19 @@ def build_boundaries(
     face_centroids, face_entries, inlet_faces, is_connected,
     lid_faces, normals_oriented_unit, outlet_faces, periodic_faces,
     points, slip_faces, symmetry_faces, wall_faces,
-    *, DEVELOPED_POLYMER_INLET=False,
+    *, DEVELOPED_POLYMER_INLET=False, INLET_PROFILE="parabolic",
+    LID_VELOCITY=(1.0, 0.0, 0.0), LID_PROFILE="uniform", LID_PROFILE_AXIS=0, LID_RAMP_TIME=0.0,
 ):
+    if INLET_PROFILE not in ("uniform", "parabolic"):
+        raise ValueError('INLET_PROFILE must be "uniform" or "parabolic".')
+    if LID_PROFILE not in ("uniform", "smooth"):
+        raise ValueError('LID_PROFILE must be "uniform" or "smooth".')
+    if LID_PROFILE_AXIS not in (0, 1, 2):
+        raise ValueError('LID_PROFILE_AXIS must be 0, 1 or 2.')
+    if len(LID_VELOCITY) != 3 or LID_RAMP_TIME < 0.0:
+        raise ValueError('Set a three-component LID_VELOCITY and nonnegative LID_RAMP_TIME.')
+
+    lid_faces = lid_faces & ~periodic_faces
     slip_faces = slip_faces & ~periodic_faces
     symmetry_faces = symmetry_faces & ~periodic_faces
     noslip_faces = (wall_faces | cylinder_faces) & ~periodic_faces
@@ -51,7 +62,12 @@ def build_boundaries(
         centre_faces = np.asarray(symmetry_bc) & (np.abs(np.asarray(normals_oriented_unit)[:,1]) > 1. - 1e-12)
         centre_y = (float(np.mean(np.asarray(face_centroids)[centre_faces,1])) if np.any(centre_faces) else 0.5*float(inlet_y.min() + inlet_y.max()))
         H1 = float(np.max(np.abs(inlet_y - centre_y)))
-        inlet_profile = 1.5*(1. - ((face_centroids[:,1] - centre_y)/H1)**2)
+        if INLET_PROFILE == "parabolic":
+            if H1 <= 0.0:
+                raise ValueError('The parabolic inlet requires a nonzero y extent; use a uniform inlet otherwise.')
+            inlet_profile = 1.5*(1. - ((face_centroids[:,1] - centre_y)/H1)**2)
+        else:
+            inlet_profile = jnp.ones(Nfaces)
     else:
         centre_y = 0.0
         H1 = 1.0
@@ -76,7 +92,16 @@ def build_boundaries(
         speed_dt = amplitude*30.0*r**2*(1.0 - r)**2/INLET_RAMP_TIME
         return speed, speed_dt
 
-    lid_profile = 16.0*face_centroids[:,0]**2*(1.0 - face_centroids[:,0])**2
+    #A uniform moving wall is the default; the smooth profile is optional.
+    lid_profile = jnp.ones(Nfaces)
+    if LID_PROFILE == "smooth" and np.any(np.asarray(lid_faces)):
+        lid_nodes = np.unique(np.concatenate([face_entries[f]['nodes'] for f in np.flatnonzero(np.asarray(lid_faces))]))
+        position = np.asarray(points)[lid_nodes,LID_PROFILE_AXIS]
+        length = float(position.max() - position.min())
+        if length <= 0.0:
+            raise ValueError('Choose LID_PROFILE_AXIS along the moving wall.')
+        coordinate = (face_centroids[:,LID_PROFILE_AXIS] - float(position.min()))/length
+        lid_profile = 16.0*coordinate**2*(1.0 - coordinate)**2
 
     #sets the velocity BCs for the simulation.
     @jax.jit
@@ -86,7 +111,9 @@ def build_boundaries(
             mesh_data = {
                 'inlet_faces': inlet_faces,
                 'periodic_faces': periodic_faces,
-                'inlet_profile': inlet_profile
+                'inlet_profile': inlet_profile,
+                'lid_faces': lid_faces,
+                'lid_profile': lid_profile
             }
 
         mask = mesh_data['inlet_faces'] & ~mesh_data['periodic_faces'] & ~PRESSURE_DRIVEN #Velocity BCs can only be set at the inlet and only if the simulation is not pressure driven. Periodic faces are excluded from the velocity BCs.
@@ -99,6 +126,16 @@ def build_boundaries(
         v = jnp.where(mask, v_value, 0.0)
         w = jnp.where(mask, w_value, 0.0)
 
+        #Apply moving-wall data independently of inlet and pressure-driven settings.
+        ramp = 1.0
+        if LID_RAMP_TIME > 0.0:
+            r = jnp.clip(t/LID_RAMP_TIME, 0.0, 1.0)
+            ramp = r**3*(10.0 + r*(-15.0 + 6.0*r))
+        moving = mesh_data['lid_faces'] & ~mesh_data['periodic_faces']
+        profile = ramp*mesh_data['lid_profile']
+        u = jnp.where(moving, LID_VELOCITY[0]*profile, u)
+        v = jnp.where(moving, LID_VELOCITY[1]*profile, v)
+        w = jnp.where(moving, LID_VELOCITY[2]*profile, w)
         return u, v, w
 
     u_bc, v_bc, w_bc = velocity_bcs()
