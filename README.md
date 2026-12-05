@@ -1,8 +1,10 @@
 # JAX-Viscoelastic
 
-A cell-centred finite-volume solver for incompressible viscoelastic flows on planar and three-dimensional unstructured meshes, written in JAX.
+**A differentiable, GPU-accelerated finite-volume solver for three-dimensional incompressible viscoelastic flow on unstructured meshes, built in JAX.**
 
-**FENE-P · Oldroyd-B · Log-conformation · GPU acceleration · Automatic differentiation**
+JAX-Viscoelastic supports FENE-P and Oldroyd-B fluids using log-conformation, quadratic spatial reconstruction and coupled pressure–velocity solving. It brings forward simulation and gradient-based parameter estimation into the same solver, with automatic derivatives verified against finite differences and demonstrated through synthetic rheological parameter recovery.
+
+**3D unstructured meshes · GPU acceleration · Automatic differentiation · FENE-P · Oldroyd-B**
 
 ## Vortex shedding
 
