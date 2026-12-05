@@ -1,13 +1,15 @@
 from pathlib import Path
+import sys
 import numpy as np
 from scipy.optimize import minimize
 
 #Settings
-SOURCE = 'Backprop_Channel.py'
+SOURCE = 'main.py'
 DT = 1e-3
 STEPS = 10
 
 #Load the solver through initial-state setup, without running its main loop.
+sys.path.insert(0, str(Path(SOURCE).resolve().parent))
 source = Path(SOURCE).read_text()
 marker = 'state = prepareState(state)'
 stop = source.index(marker) + len(marker)
