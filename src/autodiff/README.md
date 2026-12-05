@@ -1,85 +1,77 @@
 # Backpropagation
 
-Custom derivatives for the solver, together with a transient gradient check and synthetic Wi recovery example.
+This folder contains the solver's custom derivatives and a small parameter-recovery test.
 
 | File | Contents |
 | --- | --- |
-| `derivatives.py` | Implicit adjoints, transposed preconditioners and analytical tensor derivatives |
-| `check_backprop.py` | Finite-difference comparison and synthetic parameter recovery |
+| `derivatives.py` | Backward rules for the fluid, pressure and polymer solves, plus analytical tensor derivatives |
+| `check_backprop.py` | Checks the Wi gradient against finite differences, then recovers Wi from synthetic data |
 
-## Implicit adjoints
+## Differentiating the solves
 
-The fluid, pressure and polymer solves satisfy a residual equation:
+The forward calculation solves the existing momentum, pressure and polymer equations. The backward calculation finds how their converged solutions change when the inputs change, without differentiating through every solver iteration.
 
-$$
-\mathrm{residual}(\mathrm{solution},\mathrm{inputs})=0.
-$$
+`implicit_backward` uses these code variables:
 
-The backward pass solves:
+- `residual`: the equation being solved, written with zero on the right-hand side.
+- `z`: the converged solution of that equation.
+- `x`: its inputs, such as the known stage fields and physical parameters.
+- `g`: the gradient arriving from the rest of the backward calculation.
+- `a`: the adjoint computed by the backward linear solve.
 
-$$
-\left(\frac{\partial\mathrm{residual}}{\partial\mathrm{solution}}\right)^T
-\mathrm{adjoint}
-=
-\frac{\partial\mathrm{loss}}{\partial\mathrm{solution}}.
-$$
+The forward solution satisfies:
 
-The resulting input gradient is:
+```math
+\mathrm{residual}(z,x)=0.
+```
 
-$$
-\frac{d\mathrm{loss}}{d\mathrm{inputs}}
-=
--\left(\frac{\partial\mathrm{residual}}{\partial\mathrm{inputs}}\right)^T
-\mathrm{adjoint}.
-$$
+The backward solve in `implicit_backward` is:
 
-Output expressions with direct input dependence also contribute their direct derivative. JAX supplies matrix-free transpose products, and GMRES uses the existing transposed preconditioners. The original adjoint residual is checked after the solve.
+```math
+\left(\frac{\partial\,\mathrm{residual}}{\partial z}\right)^T a=g.
+```
 
-The code contains separate rules for coupled pressure correction, Oliveira face momentum stages, endpoint pressure recovery and the implicit polymer stage. The converged equations are differentiated rather than their iterative solver histories.
+The gradient returned to the inputs is:
 
-## Tensor derivatives
+```math
+-\left(\frac{\partial\,\mathrm{residual}}{\partial x}\right)^T a.
+```
 
-Conformation is recovered from log-conformation:
+JAX evaluates the transpose products without assembling the full Jacobian. GMRES solves for `a` using the existing transposed preconditioner. The code checks the residual of this backward equation before returning the gradient. Output expressions that also depend directly on the inputs contribute their direct derivative separately.
 
-$$
-A=\exp\Psi.
-$$
+The file groups the rules for coupled pressure correction, Oliveira face momentum, endpoint pressure recovery and the implicit polymer stage into separate commented sections.
 
-The analytical rules differentiate the matrix exponential, polymer stretching, relaxation and the conversion of conformation contributions to log-conformation. Calculations use the local eigenbasis and rotate the tensor result back.
+## Analytical tensor derivatives
 
-For repeated eigenvalues, the derivative coefficients use their continuous limits. For example:
+The solver stores log-conformation `Psi` and recovers conformation `A` through the matrix exponential:
 
-$$
-\lim_{b\to a}\frac{e^a-e^b}{a-b}=e^a.
-$$
+```math
+A=\exp(\Psi).
+```
 
-These rules avoid differentiating the eigenvector basis of the physical tensor map.
+The tensor rules differentiate this operation, polymer stretching, relaxation and the conversion of conformation contributions into log-conformation contributions.
 
-## Parameter recovery test
+The calculation is performed in the tensor's eigenvector basis and rotated back. When eigenvalues coincide, the code uses the continuous derivative limit rather than dividing by their difference. For the matrix exponential, the coefficient at equal eigenvalues is simply the exponential of that common eigenvalue.
 
-Run from the directory containing the solver and its mesh:
+## Wi gradient check and recovery
+
+Run from the directory containing the solver and mesh:
 
 ```bash
 python backprop/check_backprop.py
 ```
 
-Set the mesh, boundary conditions and numerical switches in `Backprop_Channel.py`. The test uses `ENABLE_BACKPROP=True` and explicit runtime parameters in the order `(Wi, L, Re, mus, mup, Sc)`.
+Set the mesh, boundaries and numerical switches in `Backprop_Channel.py`, with `ENABLE_BACKPROP=True`.
 
-The tester advances 10 fixed timesteps of 0.001 and observes the final conformation-trace field. It starts every evaluation from the same initial state and does not run the production time loop.
+The tester uses the configured Wi to generate a synthetic target. It advances 10 fixed timesteps of 0.001 and records the final conformation trace in each cell. Every evaluation starts from the same initial state; the production time loop is not run.
 
-The loss is the volume-weighted squared difference from synthetic observations. It is normalized by the target field's departure from equilibrium. The generating Wi is the solver's configured value, and recovery starts at 80% of that value.
+`loss` measures the volume-weighted squared difference between the predicted and target trace fields. The difference is normalized by the target field's departure from equilibrium, where the conformation trace is 3.
 
-Wi is represented as `exp(log_Wi)` to keep it positive. Both AD and centred finite differences therefore evaluate the derivative with respect to log_Wi:
+Wi is represented as `exp(log_Wi)` so that it stays positive. The automatic gradient is checked against centred finite differences of the same loss with respect to `log_Wi`, using three perturbation sizes. BFGS then uses that gradient to recover Wi, starting from 80% of its generating value.
 
-$$
-\frac{d\mathrm{loss}}{d\log Wi}
-\approx
-\frac{\mathrm{loss}(\log Wi+\epsilon)-\mathrm{loss}(\log Wi-\epsilon)}{2\epsilon}.
-$$
+The script prints the gradient comparisons, recovered Wi, relative parameter error and optimizer termination message.
 
-BFGS uses the AD gradient to recover Wi. The script prints the gradient comparisons, recovered Wi, relative parameter error and optimizer termination message.
-
-### Channel result
+### Measured channel result
 
 | Quantity | Result |
 | --- | --- |
@@ -89,11 +81,10 @@ BFGS uses the AD gradient to recover Wi. The script prints the gradient comparis
 | Relative recovery error | 0.965% |
 | Smallest AD–FD relative discrepancy | 1.23e−8 |
 
-This result uses the transient channel configuration with Oliveira coupling, implicit polymer transport, CUBISTA and no polymer diffusion. Other switch combinations require their own checks.
+This result uses transient Oliveira coupling, implicit polymer transport, CUBISTA and no polymer diffusion. Other switch combinations can be checked with the same script but require separate runs.
 
-## Loading the derivative file
+## Loading the code
 
-`derivatives.py` uses the solver's existing namespace, including its forward functions, `mesh_jit` and operator data. It is loaded once after the forward functions are defined and before initial-state evaluation. The supplied isolated `Backprop_Channel.py` already contains this loading step and has the relocated definitions removed.
+The supplied isolated `Backprop_Channel.py` loads `derivatives.py` once, after defining the forward functions and before evaluating the initial state. The file uses the solver's existing functions and operator data; it is not a standalone import.
 
-The forward function names, signatures and equations are unchanged. This packages the derivative code in the supplied transient source; the separate steady-adjoint implementation is not substituted into it.
-
+Function names, signatures and equations are retained. This folder packages the derivative code from the supplied transient source; it does not add the separate steady adjoint to that source.
