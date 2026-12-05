@@ -38,42 +38,36 @@ This coarse example demonstrates running the solver and visualising the flow. Qu
 
 ## Viewing results in ParaView
 
-### Open the solution
+### Open and colour the solution
 
 1. Open `cavity_quickstart.vtu` and click **Apply**.
-2. Select **Surface** and click **+Z** to view the cavity from above.
-3. Colour by `velocity_magnitude`, `pressure` or `traceA`.
-4. Click **Rescale to Data Range** to update the colour scale.
+2. Select **+Z** for the planar view.
+3. Colour by `velocity_magnitude`, `pressure` or `traceA`, then **Rescale to Data Range**.
 
-To animate the transient, open the numbered `flow_*.vtu` files as a file series and use the playback controls.
+Open the numbered `flow_*.vtu` files as a series to animate the transient.
 
-### Velocity streamlines
+### Streamlines over the velocity field
 
-1. Select the solution and apply **Cell Data to Point Data**.
-2. With that filter selected, apply **Stream Tracer**.
-3. Set **Vectors** to `velocity` and **Integration Direction** to **Both**.
-4. Select **Line** as the seed type.
-5. Place the seed line inside the cavity, at the middle of its spanwise thickness.
+1. Apply **Cell Data to Point Data** to the solution.
+2. From that output, apply **Stream Tracer**. Select `velocity` and integration direction **Both**.
+3. Choose a **Line** seed with endpoints `(0.05, 0.5, 0.05)` and `(0.95, 0.5, 0.05)`, and resolution `30`.
+4. Increase **Maximum Streamline Length** if needed. Untick **Show Line** to hide the seed guide.
+5. Select **Cell Data to Point Data** again and create a **Slice** with origin `(0.5, 0.5, 0.05)` and normal `(0, 0, 1)`.
+6. Colour the slice by `velocity_magnitude`. Show the slice and streamlines, and hide the full-volume surfaces so they do not obscure the lines.
 
-For the supplied unit cavity with thickness 0.1, use:
+The streamlines show the instantaneous velocity field.
 
-- Point 1: `(0.05, 0.5, 0.05)`
-- Point 2: `(0.95, 0.5, 0.05)`
-- Resolution: `30`
+### Direction arrows
 
-Click **Apply**. Increase **Maximum Streamline Length** if the curves stop before showing the circulation.
+1. Select **Stream Tracer** and apply **Glyph**.
+2. Choose **Arrow**, set **Orientation Array** to `velocity`, and select **No scale array** for equal-sized arrows.
+3. Use the Glyph filter's point sampling to reduce clutter; start with about 30–50 sample points and adjust the scale factor.
+4. Keep the streamlines visible underneath.
 
-Keep the original velocity-magnitude surface visible underneath. Colour the streamlines with a solid contrasting colour and increase their line width if needed.
+If lines or arrows flicker against the slice, set their **Display → Transform → Translation** Z value to `0.001`. This changes only their displayed position.
 
-These streamlines show the instantaneous velocity field, rather than particle trajectories through the transient flow.
+### Export images
 
-### Polymer stretch
+Use **File → Save Screenshot** to save the render without the interface. Include the colour legend.
 
-Select the original solution and colour by `traceA`.
-
-The relaxed conformation has trace 3. Higher values indicate greater polymer extension. Keep the cell-data view to see the computed resolution; **Cell Data to Point Data** provides an interpolated display.
-
-### Export figures
-
-Use **File → Save Screenshot** to export the render without the ParaView interface. Include the colour legend and use the same colour range when comparing different times.
-
+Cell-to-point conversion smooths the display through interpolation; the underlying mesh remains 16 × 16 cells.
