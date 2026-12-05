@@ -15,11 +15,19 @@ def build_timestepper(
     normalise_pressure, operators, polymerMatrix, polymerValues,
     polymerVector, pressure_gradient, recoverFacePressure, recover_pressure,
     solveFaceStage, tau_stress, velocity_bcs,
+    *, ENABLE_DIFFUSION=False,
 ):
-    #Select the existing stage path and return its state and diagnostics.
-    def timestep(state, i, dt, *, mesh_data=None):
+    #==============================================================================================================
+    #ARS222 stage selection
+    #==============================================================================================================
+    def timestep(state, i, dt, *, mesh_data=None, parameters=None):
         if mesh_data is None:
             mesh_data = operators
+        if parameters is not None:
+            mesh_data = dict(mesh_data, parameters=parameters)
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         if USE_OLIVEIRA or USE_IMPLICIT_POLYMER:
             return advanceStages(state, i, dt, mesh_data=mesh_data)
         u, v, w, p, F, psi11, psi12, psi13, psi21, psi22, psi23, psi31, psi32, psi33, tau_n, An, eigvals_A, R_A = state[:18]
@@ -81,12 +89,17 @@ def build_timestepper(
         return state_new, diagnostics
 
 
-    #Propose dt from the enabled transport and polymer limits.
+    #==============================================================================================================
+    #Adaptive timestep controls
+    #==============================================================================================================
     @mesh_jit
     def adaptive_dt(state, An_prev, dt_prev, dt, *, mesh_data=None):
 
         if mesh_data is None:
             mesh_data = operators
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         N_safe = mesh_data['N_safe']
         cell_volumes = mesh_data['cell_volumes']
         is_connected = mesh_data['is_connected']
@@ -151,7 +164,6 @@ def build_timestepper(
         return dt_new, dt_cfl, dt_fene, dt_L
 
 
-    #Check polymer growth and return the existing retry proposal.
     @jax.jit
     def accept_or_reject(state_old, state_new, dt_step):
 
@@ -191,10 +203,15 @@ def build_timestepper(
         return (accept, dt_retry, lambda_growth, gap_ratio)
 
 
-    #Advance both ARS222 stages and recover endpoint pressure.
+    #==============================================================================================================
+    #Coupled ARS222 stages
+    #==============================================================================================================
     def advanceStages(state, i, dt, *, mesh_data=None):
         if mesh_data is None:
             mesh_data = operators
+        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
+        beta = mus/(mus + mup)
+        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
         n = Ncells
         U0 = jnp.stack(state[:3], axis=1)
         F0 = state[4]
@@ -280,7 +297,25 @@ def build_timestepper(
         return result, tuple(diagnostics1) + tuple(diagnostics2) + (okFluid1, okFluid2 & okPressure)
 
 
+    #==============================================================================================================
+    #Fixed-step trajectory for differentiation
+    #==============================================================================================================
+    def fixed_run(state, dt, steps, *, mesh_data=None, parameters=None):
+        if mesh_data is None:
+            mesh_data = operators
+        if parameters is not None:
+            mesh_data = dict(mesh_data, parameters=parameters)
+
+        state = (*state[:14], tau_stress(state[15], mesh_data['parameters'][1], 0), *state[15:])
+
+        def step(state, i):
+            state, diagnostics = timestep(state, i, dt, mesh_data=mesh_data)
+            return state, diagnostics
+
+        return jax.lax.scan(step, state, jnp.arange(steps))
+
+
     return (
         timestep, adaptive_dt, accept_or_reject,
-        advanceStages,
+        advanceStages, fixed_run,
     )
