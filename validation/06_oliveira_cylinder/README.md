@@ -88,8 +88,14 @@ The following figures are available for additional qualitative comparisons:
 
 These are supplementary comparisons; the primary validation remains the De = 1.0 drag benchmark.
 
-## Validation Scope
+## Results
 
-The objective is to reproduce the published Oldroyd-B drag coefficient at De = 1.0 using the specified geometry, boundary conditions and mesh resolution.
+The Oldroyd-B simulation at De = 1.0 gives:
 
-Results and figures will be added following completion of the simulation.
+| Quantity | Value |
+|---|---:|
+| Reference drag coefficient | 118.560 |
+| Computed drag coefficient | 118.412705 |
+| Relative difference | −0.124% |
+
+Drag is obtained by integrating pressure, solvent and polymer stress traction over the cylinder using quadratic reconstruction. The half-domain force is doubled and divided by the extrusion depth to obtain the full-cylinder drag per unit span.
