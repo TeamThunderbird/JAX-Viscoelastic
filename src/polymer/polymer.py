@@ -1,104 +1,101 @@
-"""Log-conformation transport, relaxation, stress and polymer stage solves."""
-import jax
-import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
+# Numerical functions and setup moved from the supplied solver.
+
+def build_polymer(DEFAULT_PARAMETERS, ENABLE_DIFFUSION, Ncells, Nfaces, POLYMER_ATOL, POLYMER_MAX_NEWTON, POLYMER_MAX_PICARD, POLYMER_RTOL,
+    cuda_eigh, cuda_exp, cuda_jacobian, cuda_source, delta, divergence_advection, eps, gamma, gmres, gradient, jax, jnp, laplacian_A,
+    laplacian_quadratic, mesh_jit, operators, tensor_boundary):
+    # ===========================================================================================================================================================
 
 
-from backprop.derivatives import implicit_backward, expDerivative, logDerivative
-
-def build_polymer(
-    A_bc, A_inv_psi, L, Ncells,
-    Nfaces, POLYMER_ATOL, POLYMER_MAX_NEWTON, POLYMER_MAX_PICARD,
-    POLYMER_RTOL, PSEUDO_2D, Wi, coupled_boundary,
-    delta, divergence_advection, eps, gamma,
-    gradient, kMAD, laplacian_A, mesh_jit,
-    operators, psi_dirichlet_faces, psi_neumann_faces, tensor_boundary,
-    *, ENABLE_BACKPROP=False, ENABLE_DIFFUSION=False, DEFAULT_PARAMETERS=None, laplacian_quadratic=None,
-):
-    if DEFAULT_PARAMETERS is None:
-        DEFAULT_PARAMETERS = operators['parameters']
-
-    #==============================================================================================================
-    #Conformation recovery and optional diffusion
-    #==============================================================================================================
+    # Recover a positive conformation tensor from its symmetric logarithm.
     @jax.custom_jvp
     @jax.jit
     def matrix_exp_3x3(Psi):
-        eigvals, R = jnp.linalg.eigh(Psi)
-        expLambda = jnp.diag(jnp.exp(eigvals))
-        return R @ expLambda @ R.T
+        return cuda_exp(Psi)
 
-
+    # Evaluate the optional conformation diffusion contribution.
     @mesh_jit
     def MAD_coefficient(A, *, mesh_data=None):
-        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
-        beta = mus/(mus + mup)
-        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
+        """Evaluate the optional conformation diffusion contribution.
+
+    Physical parameter order: (Wi, L, Re, mus, mup, Sc).
+
+    """
+        weissenberg_number, extensibility_limit, reynolds_number, solvent_viscosity, polymer_viscosity, schmidt_number = mesh_data["parameters"]
+        solvent_viscosity_ratio = solvent_viscosity / (solvent_viscosity + polymer_viscosity)
+        diffusion_strength = solvent_viscosity_ratio / (reynolds_number * schmidt_number) if ENABLE_DIFFUSION else 0.0
         A_vec = A.reshape(Ncells, 9)
-        A_bc = mesh_data['A_bc']
-        gradA = gradient(A_vec, mesh_data['A_inv_psi'], A_bc, mesh_data['psi_dirichlet_faces'], mesh_data['psi_neumann_faces'], jnp.zeros((Nfaces, 9)), mesh_data=mesh_data)
+        A_bc = mesh_data["A_bc"]
+        gradA = gradient(
+            A_vec,
+            mesh_data["A_inv_psi"],
+            A_bc,
+            mesh_data["psi_dirichlet_faces"],
+            mesh_data["psi_neumann_faces"],
+            jnp.zeros((Nfaces, 9)),
+            mesh_data=mesh_data,
+        )
         gradmag2 = jnp.sum(gradA**2, axis=-1)
         # Use a zero subgradient only at an exactly zero norm.
-        gradmag = jnp.where(gradmag2 == 0., 0., jnp.sqrt(jnp.where(gradmag2 == 0., 1., gradmag2)))
+        gradmag = jnp.where(gradmag2 == 0.0, 0.0, jnp.sqrt(jnp.where(gradmag2 == 0.0, 1.0, gradmag2)))
         Q = jnp.sum(gradmag, axis=1)
         Qmax = jnp.max(Q)
-        kappa = jax.lax.cond(Qmax > 0.0, lambda _: kMAD*Q/Qmax, lambda _: jnp.zeros_like(Q), operand=None)
+        kappa = jax.lax.cond(Qmax > 0.0, lambda _: diffusion_strength * Q / Qmax, lambda _: jnp.zeros_like(Q), operand=None)
         return kappa
-
 
     @mesh_jit
     def MAD_diffusion(A, eigvals, R, *, mesh_data=None, kappa=None, lapA=None):
+        """Convert modified artificial diffusion of A into its log-conformation contribution."""
         if kappa is None:
             kappa = MAD_coefficient(A, mesh_data=mesh_data)
         if lapA is None:
             lapA = laplacian_A(A, mesh_data=mesh_data)
-        DA = kappa[:,None,None]*lapA
+        DA = kappa[:, None, None] * lapA
         return logTensor(A, DA, eigvals, R).reshape(Ncells, 9)
 
-
-    #==============================================================================================================
-    #Local relaxation and explicit polymer stages
-    #==============================================================================================================
     @jax.jit
     def implicit_log_relaxation(mu_known, coe, L):
+        """Solve the local implicit FENE relaxation in log eigenvalue variables."""
         c = coe
         L2 = L**2
+
         def lambda_from_f(f):
-            a = jnp.log(c) - mu_known + c*f[:,None]
+            a = jnp.log(c) - mu_known + c * f[:, None]
             z = jnp.where(a > 1.0, jnp.log(jnp.maximum(a, 1e-30)), a)
+
             def newton_y(_, z):
                 ez = jnp.exp(z)
                 R = ez + z - a
                 dR = ez + 1.0
-                return z - R/dR
+                return z - R / dR
+
             z = jax.lax.fori_loop(0, 8, newton_y, z)
-            lam = c*jnp.exp(-z)
+            lam = c * jnp.exp(-z)
             return lam
 
         def G(f):
             lam = lambda_from_f(f)
             T = jnp.sum(lam, axis=1)
-            return T - (L2 - (L2 - 3.0)/f)
+            return T - (L2 - (L2 - 3.0) / f)
 
-        flo = jnp.full(mu_known.shape[0], (L2 - 3.0)/L2)
+        flo = jnp.full(mu_known.shape[0], (L2 - 3.0) / L2)
         fhi = jnp.full(mu_known.shape[0], 2.0)
 
         def expand_bracket(_, fhi):
             need_expand = G(fhi) > 0.0
-            return jnp.where(need_expand, 2.0*fhi, fhi)
+            return jnp.where(need_expand, 2.0 * fhi, fhi)
 
         fhi = jax.lax.fori_loop(0, 30, expand_bracket, fhi)
 
         def newton(_, state):
             flo, fhi, f = state
             lam = lambda_from_f(f)
-            Gval = jnp.sum(lam, axis=1) - (L2 - (L2 - 3.0)/f)
-            dG = -jnp.sum(c*lam**2/(lam + c), axis=1) - (L2 - 3.0)/f**2
-            converged = jnp.abs(Gval) < 1e-12*(L2 + jnp.sum(lam, axis=1))
+            Gval = jnp.sum(lam, axis=1) - (L2 - (L2 - 3.0) / f)
+            dG = -jnp.sum(c * lam**2 / (lam + c), axis=1) - (L2 - 3.0) / f**2
+            converged = jnp.abs(Gval) < 1e-12 * (L2 + jnp.sum(lam, axis=1))
             flo_new = jnp.where(Gval > 0.0, f, flo)
             fhi_new = jnp.where(Gval > 0.0, fhi, f)
-            f_newton = f - Gval/dG
-            f_bisect = 0.5*(flo_new + fhi_new)
+            f_newton = f - Gval / dG
+            f_bisect = 0.5 * (flo_new + fhi_new)
             valid = jnp.isfinite(f_newton) & (f_newton > flo_new) & (f_newton < fhi_new)
             f_next = jnp.where(valid, f_newton, f_bisect)
             flo = jnp.where(converged, flo, flo_new)
@@ -106,14 +103,14 @@ def build_polymer(
             f = jnp.where(converged, f, f_next)
             return flo, fhi, f
 
-        f = 0.5*(flo + fhi)
+        f = 0.5 * (flo + fhi)
         flo, fhi, f = jax.lax.fori_loop(0, 30, newton, (flo, fhi, f))
 
         # Final safeguarded Newton polish
         Gval = G(f)
         lam = lambda_from_f(f)
-        dG = -jnp.sum(c*lam**2/(lam + c), axis=1) - (L2 - 3.0)/f**2
-        f_newton = f - Gval/dG
+        dG = -jnp.sum(c * lam**2 / (lam + c), axis=1) - (L2 - 3.0) / f**2
+        f_newton = f - Gval / dG
         f = jnp.where(jnp.isfinite(f_newton) & (f_newton >= flo) & (f_newton <= fhi), f_newton, f)
         lam = lambda_from_f(f)
         mu = jnp.log(lam)
@@ -126,53 +123,90 @@ def build_polymer(
         root_ok = jnp.all(
             jnp.isfinite(T)
             & jnp.isfinite(f)
-            & (f >= (L2 - 3.0)/L2)
+            & (f >= (L2 - 3.0) / L2)
             & (T > 0.0)
             & (T < L2)
-            & (jnp.abs(G(f))/(L2 + jnp.sum(lam, axis=1)) < 1e-10)
+            & (jnp.abs(G(f)) / (L2 + jnp.sum(lam, axis=1)) < 1e-10)
         )
         return mu, lam, f, T_known_max, T_final_max, gap_known_min, gap_final_min, root_ok
 
-
     @jax.jit
     def log_stretch_pair(lambda_i, lambda_j, m_ij, m_ji):
+        """Evaluate an off-diagonal log stretching component with its coincident-eigenvalue limit."""
         d = jnp.log(lambda_j) - jnp.log(lambda_i)
         a = jnp.abs(d)
         safe_a = jnp.where(a == 0.0, 1.0, a)
-        factor = jnp.where(a == 0.0, 1.0 + 0.5*a, safe_a/(-jnp.expm1(-safe_a)))
+        factor = jnp.where(a == 0.0, 1.0 + 0.5 * a, safe_a / (-jnp.expm1(-safe_a)))
         q = jnp.exp(-a)
-        return factor*jnp.where(d >= 0.0, m_ij + q*m_ji, q*m_ij + m_ji)
+        return factor * jnp.where(d >= 0.0, m_ij + q * m_ji, q * m_ij + m_ji)
 
+    # First retained explicit-polymer ARS stage.
+    def fene_stage1(
+        F_n,
+        u_n,
+        v_n,
+        w_n,
+        psi11,
+        psi12,
+        psi13,
+        psi21,
+        psi22,
+        psi23,
+        psi31,
+        psi32,
+        psi33,
+        An,
+        eigvals_n,
+        R_n,
+        dt,
+        Wi,
+        L,
+        i,
+        U_bc=None,
+        *,
+        mesh_data=None,
+    ):
+        """First retained explicit-polymer ARS stage.
 
-    def fene_stage1(F_n, u_n, v_n, w_n, psi11, psi12, psi13, psi21, psi22, psi23, psi31, psi32, psi33, An, eigvals_n, R_n, dt, Wi, L, i, U_bc=None, *, mesh_data=None):
+    Physical parameter order: (Wi, L, Re, mus, mup, Sc).
 
+    """
         if mesh_data is None:
             mesh_data = operators
-        _, _, Re, mus, mup, Sc = mesh_data['parameters']
-        beta = mus/(mus + mup)
-        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
-        A_inv_psi = mesh_data['A_inv_psi']
-        A_inv_velocity = mesh_data['A_inv_velocity']
-        psi_dirichlet_faces = mesh_data['psi_dirichlet_faces']
-        psi_neumann_faces = mesh_data['psi_neumann_faces']
-        u_bc = mesh_data['u_bc']
-        v_bc = mesh_data['v_bc']
-        velocity_dirichlet_faces = mesh_data['velocity_dirichlet_faces']
-        velocity_neumann_faces = mesh_data['velocity_neumann_faces']
-        w_bc = mesh_data['w_bc']
+        _, _, reynolds_number, solvent_viscosity, polymer_viscosity, schmidt_number = mesh_data["parameters"]
+        solvent_viscosity_ratio = solvent_viscosity / (solvent_viscosity + polymer_viscosity)
+        diffusion_strength = solvent_viscosity_ratio / (reynolds_number * schmidt_number) if ENABLE_DIFFUSION else 0.0
+        A_inv_psi = mesh_data["A_inv_psi"]
+        A_inv_velocity = mesh_data["A_inv_velocity"]
+        psi_dirichlet_faces = mesh_data["psi_dirichlet_faces"]
+        psi_neumann_faces = mesh_data["psi_neumann_faces"]
+        u_bc = mesh_data["u_bc"]
+        v_bc = mesh_data["v_bc"]
+        velocity_dirichlet_faces = mesh_data["velocity_dirichlet_faces"]
+        velocity_neumann_faces = mesh_data["velocity_neumann_faces"]
+        w_bc = mesh_data["w_bc"]
         U_bc = jnp.stack((u_bc, v_bc, w_bc), axis=1) if U_bc is None else U_bc
-        Psi_n_vec = jnp.stack([psi11,psi12,psi13,psi21,psi22,psi23,psi31,psi32,psi33], axis=1)
+        Psi_n_vec = jnp.stack([psi11, psi12, psi13, psi21, psi22, psi23, psi31, psi32, psi33], axis=1)
 
         eigvals_known1 = eigvals_n
         R_known1 = R_n
 
-        gradU = gradient(jnp.stack((u_n, v_n, w_n), axis=1), A_inv_velocity, phi_face_bc=U_bc, dirichlet_faces=velocity_dirichlet_faces,
-            neumann_faces=velocity_neumann_faces, neumann_bc=jnp.zeros((Nfaces, 3)), face_flux=F_n, mesh_data=mesh_data)
+        gradU = gradient(
+            jnp.stack((u_n, v_n, w_n), axis=1),
+            A_inv_velocity,
+            phi_face_bc=U_bc,
+            dirichlet_faces=velocity_dirichlet_faces,
+            neumann_faces=velocity_neumann_faces,
+            neumann_bc=jnp.zeros((Nfaces, 3)),
+            face_flux=F_n,
+            mesh_data=mesh_data,
+        )
 
-        psi_bc = mesh_data['psi_bc']
+        psi_bc = mesh_data["psi_bc"]
 
-        ADV = divergence_advection(F_n, A_inv_psi, Psi_n_vec, psi_bc, psi_dirichlet_faces, psi_neumann_faces, jnp.zeros((Nfaces, 9)),
-            mesh_data=mesh_data)
+        ADV = divergence_advection(
+            F_n, A_inv_psi, Psi_n_vec, psi_bc, psi_dirichlet_faces, psi_neumann_faces, jnp.zeros((Nfaces, 9)), mesh_data=mesh_data
+        )
 
         Dpsi_MAD = MAD_diffusion(An, eigvals_known1, R_known1, mesh_data=mesh_data) if ENABLE_DIFFUSION else jnp.zeros_like(Psi_n_vec)
 
@@ -180,42 +214,55 @@ def build_polymer(
 
         Khat1 = RHS
 
-        Psi_known1_vec = Psi_n_vec + gamma*dt*Khat1
+        Psi_known1_vec = Psi_n_vec + gamma * dt * Khat1
         Psi_known1 = Psi_known1_vec.reshape(Ncells, 3, 3)
 
-        coe1 = gamma*(dt/Wi)
+        coe1 = gamma * (dt / Wi)
         Psi_stage1, A1, eigvals_1, R_1, f1, Tknown1, Tfinal1, gapknown1, gapfinal1, newtonok1 = logRelaxation(Psi_known1, coe1, L)
 
-        return Psi_stage1, A1, eigvals_1, R_1, f1, Khat1, Tknown1, Tfinal1, gapknown1, gapfinal1, newtonok1
+        return (Psi_stage1, A1, eigvals_1, R_1, f1, Khat1, Tknown1, Tfinal1, gapknown1, gapfinal1, newtonok1)
 
-
+    # Second retained explicit-polymer ARS stage.
     def fene_stage2(F1, u1, v1, w1, Psi_n_vec, Psi1, A1, eigvals_1, R_1, f1, Khat1, dt, Wi, L, i, U_bc=None, *, mesh_data=None):
+        """Second retained explicit-polymer ARS stage.
 
+    Physical parameter order: (Wi, L, Re, mus, mup, Sc).
+
+    """
         if mesh_data is None:
             mesh_data = operators
-        _, _, Re, mus, mup, Sc = mesh_data['parameters']
-        beta = mus/(mus + mup)
-        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
-        A_inv_psi = mesh_data['A_inv_psi']
-        A_inv_velocity = mesh_data['A_inv_velocity']
-        psi_dirichlet_faces = mesh_data['psi_dirichlet_faces']
-        psi_neumann_faces = mesh_data['psi_neumann_faces']
-        u_bc = mesh_data['u_bc']
-        v_bc = mesh_data['v_bc']
-        velocity_dirichlet_faces = mesh_data['velocity_dirichlet_faces']
-        velocity_neumann_faces = mesh_data['velocity_neumann_faces']
-        w_bc = mesh_data['w_bc']
+        _, _, reynolds_number, solvent_viscosity, polymer_viscosity, schmidt_number = mesh_data["parameters"]
+        solvent_viscosity_ratio = solvent_viscosity / (solvent_viscosity + polymer_viscosity)
+        diffusion_strength = solvent_viscosity_ratio / (reynolds_number * schmidt_number) if ENABLE_DIFFUSION else 0.0
+        A_inv_psi = mesh_data["A_inv_psi"]
+        A_inv_velocity = mesh_data["A_inv_velocity"]
+        psi_dirichlet_faces = mesh_data["psi_dirichlet_faces"]
+        psi_neumann_faces = mesh_data["psi_neumann_faces"]
+        u_bc = mesh_data["u_bc"]
+        v_bc = mesh_data["v_bc"]
+        velocity_dirichlet_faces = mesh_data["velocity_dirichlet_faces"]
+        velocity_neumann_faces = mesh_data["velocity_neumann_faces"]
+        w_bc = mesh_data["w_bc"]
         U_bc = jnp.stack((u_bc, v_bc, w_bc), axis=1) if U_bc is None else U_bc
-        I = jnp.eye(3)[None,:,:]
-        psi_bc = mesh_data['psi_bc']
+        I = jnp.eye(3)[None, :, :]
+        psi_bc = mesh_data["psi_bc"]
 
-        gradU_1 = gradient(jnp.stack((u1, v1, w1), axis=1), A_inv_velocity, phi_face_bc=U_bc, dirichlet_faces=velocity_dirichlet_faces,
-            neumann_faces=velocity_neumann_faces, neumann_bc=jnp.zeros((Nfaces, 3)), face_flux=F1, mesh_data=mesh_data)
+        gradU_1 = gradient(
+            jnp.stack((u1, v1, w1), axis=1),
+            A_inv_velocity,
+            phi_face_bc=U_bc,
+            dirichlet_faces=velocity_dirichlet_faces,
+            neumann_faces=velocity_neumann_faces,
+            neumann_bc=jnp.zeros((Nfaces, 3)),
+            face_flux=F1,
+            mesh_data=mesh_data,
+        )
 
         Psi_vec_1 = Psi1.reshape(Ncells, 9)
 
-        ADV_1 = divergence_advection(F1, A_inv_psi, Psi_vec_1, psi_bc, psi_dirichlet_faces, psi_neumann_faces, jnp.zeros((Nfaces, 9)),
-            mesh_data=mesh_data)
+        ADV_1 = divergence_advection(
+            F1, A_inv_psi, Psi_vec_1, psi_bc, psi_dirichlet_faces, psi_neumann_faces, jnp.zeros((Nfaces, 9)), mesh_data=mesh_data
+        )
 
         Dpsi_MAD_1 = MAD_diffusion(A1, eigvals_1, R_1, mesh_data=mesh_data) if ENABLE_DIFFUSION else jnp.zeros_like(Psi_vec_1)
 
@@ -224,519 +271,522 @@ def build_polymer(
         Khat2 = RHS_1
 
         A1_inv = jnp.linalg.inv(A1)
-        K1_mat = (A1_inv - f1[:,None,None]*I)/Wi
+        K1_mat = (A1_inv - f1[:, None, None] * I) / Wi
         K1 = K1_mat.reshape(Ncells, 9)
 
-        Psi_known2_vec = Psi_n_vec + dt*(delta*Khat1 + (1.0 - delta)*Khat2 + (1.0 - gamma)*K1)
+        Psi_known2_vec = Psi_n_vec + dt * (delta * Khat1 + (1.0 - delta) * Khat2 + (1.0 - gamma) * K1)
         Psi_known2 = Psi_known2_vec.reshape(Ncells, 3, 3)
 
-        coe2 = gamma*(dt/Wi)
+        coe2 = gamma * (dt / Wi)
         Psi_stage2, A2, eigvals_2, R_2, f2, Tknown2, Tfinal2, gapknown2, gapfinal2, newtonok2 = logRelaxation(Psi_known2, coe2, L)
 
-        return Psi_stage2, A2, eigvals_2, R_2, f2, Khat2, Tknown2, Tfinal2, gapknown2, gapfinal2, newtonok2
+        return (Psi_stage2, A2, eigvals_2, R_2, f2, Khat2, Tknown2, Tfinal2, gapknown2, gapfinal2, newtonok2)
 
-
-    #==============================================================================================================
-    #Polymer stress and conservative force
-    #==============================================================================================================
     @jax.jit
     def tau_stress(A, L, i):
+        """Compute polymer stress from conformation A using the existing FENE factor."""
         traceA = jnp.trace(A, axis1=1, axis2=2)
         denom = jnp.maximum(L**2 - traceA, eps)
-        f = (L**2 - 3.0)/denom
-        I = jnp.eye(3)[None,:,:]
-        tau = f[:,None,None]*A - I
+        f = (L**2 - 3.0) / denom
+        I = jnp.eye(3)[None, :, :]
+        tau = f[:, None, None] * A - I
         return tau
 
-
-    @mesh_jit
-    def div_tau(tau, *, mesh_data=None):
-        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
-        beta = mus/(mus + mup)
-        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
-        op = mesh_data['polymer_operator_gpu']
-        bc = tau_stress(mesh_data['A_bc'].reshape(Nfaces,3,3),L,0).reshape(Nfaces,9)
-        values = tau.reshape(Ncells,9)
-        owner = op['E'][0] @ values + op['EB'][0] @ bc
-        neighbour = op['E'][1] @ values + op['EB'][1] @ bc
-        weight = mesh_data['interp_weight']
-        boundary = jnp.where(mesh_data['psi_dirichlet_faces'][:,None],bc,owner)
-        boundary = tensor_boundary(boundary,mesh_data=mesh_data) if coupled_boundary else jnp.where(mesh_data['tensor_symmetry_odd'],0.,boundary)
-        face = jnp.where(mesh_data['is_connected'][:,None],weight[:,None]*owner+(1-weight)[:,None]*neighbour,boundary)
-        sf = mesh_data['Sf']
-        if PSEUDO_2D:
-            sf = sf.at[:,2].set(0.0)
-        traction = jnp.einsum('fij,fj->fi',face.reshape(Nfaces,3,3),sf)
-        force = (mesh_data['face_divergence'] @ traction)/mesh_data['cell_volumes'][:,None]
-        return force[:,0],force[:,1],force[:,2]
-
-
-    #==============================================================================================================
-    #Tensor storage and constitutive terms
-    #==============================================================================================================
+    # Expand the six symmetric components into a tensor.
     @jax.jit
     def polymerMatrix(P):
-        Q = jnp.stack([P[:,0], P[:,3], P[:,4], P[:,3], P[:,1], P[:,5], P[:,4], P[:,5], P[:,2]], axis=1)
-        return Q.reshape(P.shape[0], 3, 3)
+        """Expand components ordered (11, 22, 33, 12, 13, 23) to symmetric 3x3 tensors."""
+        newton_log_conformation = jnp.stack([P[:, 0], P[:, 3], P[:, 4], P[:, 3], P[:, 1], P[:, 5], P[:, 4], P[:, 5], P[:, 2]], axis=1)
+        return newton_log_conformation.reshape(P.shape[0], 3, 3)
 
-
+    # Store the six independent components of a symmetric tensor.
     @jax.jit
     def polymerVector(Q):
-        return jnp.stack([Q[:,i,j] for i,j in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))], axis=1)
+        """Extract symmetric components ordered (11, 22, 33, 12, 13, 23)."""
+        return jnp.stack([Q[:, i, j] for i, j in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))], axis=1)
 
-
+    # Recover conformation, eigenvalues and eigenvectors from log-conformation.
     @jax.custom_jvp
     @jax.jit
     def polymerValues(P):
-        mu, R = jnp.linalg.eigh(polymerMatrix(P))
-        lam = jnp.exp(mu)
+        """Convert six symmetric log-conformation components to A = exp(Psi).
+
+    Diagonalise Psi, exponentiate its eigenvalues and rotate back.
+    Returns A, its three eigenvalues, and eigenvectors (columns).
+    Its custom derivative supplies the physical tensor derivative without
+    using singular eigenvector derivatives at repeated eigenvalues.
+    """
+        log_eigenvalues, eigenvectors = cuda_eigh(polymerMatrix(P))
+        conformation_eigenvalues = jnp.exp(log_eigenvalues)
         # Sum the three local tensor products directly so XLA can fuse them.
-        A = jnp.sum((R*lam[:,None,:])[:,:,None,:]*R[:,None,:,:], axis=3)
-        return A, lam, R
+        conformation = jnp.sum((eigenvectors * conformation_eigenvalues[:, None, :])[:, :, None, :] * eigenvectors[:, None, :, :], axis=3)
+        return conformation, conformation_eigenvalues, eigenvectors
 
-
+    # Evaluate stretching in log-conformation variables.
     @jax.custom_jvp
     @jax.jit
     def polymerStretch(P, GradU):
-        A, lam, R = polymerValues(P)
-        # M = R.T @ GradU @ R, evaluated as fused local sums.
-        M = jnp.sum(R[:,:,:,None]*GradU[:,:,None,:], axis=1)
-        M = jnp.sum(M[:,:,:,None]*R[:,None,:,:], axis=2)
-        W = jnp.zeros_like(M)
-        for i, j in ((0, 1), (0, 2), (1, 2)):
-            value = log_stretch_pair(lam[:,i], lam[:,j], M[:,i,j], M[:,j,i])
-            W = W.at[:,i,j].set(value).at[:,j,i].set(value)
-        for i in range(3):
-            W = W.at[:,i,i].set(2.0*M[:,i,i])
-        W = jnp.sum(R[:,:,:,None]*W[:,None,:,:], axis=2)
-        return polymerVector(jnp.sum(W[:,:,None,:]*R[:,None,:,:], axis=3))
+        return cuda_source(P, GradU, jnp.asarray(1., dtype=P.dtype), jnp.asarray(10., dtype=P.dtype), False)
 
-
+    # Combine stretching with FENE-P relaxation.
     @jax.custom_jvp
     @jax.jit
     def polymerReaction(P, GradU, parameters=None):
-        Wi, L, Re, mus, mup, Sc = DEFAULT_PARAMETERS if parameters is None else parameters
-        A, lam, R = polymerValues(P)
-        f = (L*L - 3.0)/(L*L - jnp.sum(lam, axis=1))
-        inverse = jnp.sum((R*(1.0/lam)[:,None,:])[:,:,None,:]*R[:,None,:,:], axis=3)
-        relaxation = (inverse - f[:,None,None]*jnp.eye(3)[None,:,:])/Wi
-        return polymerStretch(P, GradU) + polymerVector(relaxation)
+        values = DEFAULT_PARAMETERS if parameters is None else parameters
+        return cuda_source(P, GradU, values[0], values[1], True)
 
+    # Analytical coefficients for the matrix exponential derivative.
+    def expDerivative(a, b):
+        """Return the analytical exponential derivative coefficient for eigenvalues a,b.
 
-    #==============================================================================================================
-    #Analytical tensor derivatives
-    #==============================================================================================================
-    def polymerStretchJVP(inputs, input_changes):
-        P, GradU = inputs
-        changeP, changeGradU = input_changes
-        value = polymerStretch(P, GradU)
-        mu, R = jnp.linalg.eigh(polymerMatrix(P))
-        lam = jnp.exp(mu)
-        RT = R.transpose(0, 2, 1)
-        changeP = RT @ polymerMatrix(changeP) @ R
-        GradU = RT @ GradU @ R
-        changeGradU = RT @ changeGradU @ R
-        stretching = RT @ polymerMatrix(value) @ R
+    For distinct values it equals (exp(a)-exp(b))/(a-b).
+    For equal values it equals exp(a). The expm1 expression avoids
+    cancellation as the two eigenvalues approach one another.
+    """
+        distance = jnp.abs(a - b)
+        divided = -jnp.expm1(-distance) / jnp.where(distance == 0.0, 1.0, distance)
+        return jnp.exp(jnp.maximum(a, b)) * jnp.where(distance == 0.0, 1.0, divided)
 
-        divided = expDerivative(mu[:,:,None], mu[:,None,:])
-        changeA = divided*changeP
-        changeStretchA = changeGradU*lam[:,None,:] + lam[:,:,None]*changeGradU.transpose(0, 2, 1)
-        changeStretchA = changeStretchA + GradU @ changeA + changeA @ GradU.transpose(0, 2, 1)
-        changeStretching = logDerivative(mu, changeP, stretching, changeStretchA, divided)
-        return value, polymerVector(R @ changeStretching @ RT)
+    # Analytical coefficients for the second matrix exponential derivative.
+    def expSecondDerivative(a, b, c):
+        """Return the second exponential divided-difference coefficient for a,b,c.
 
+    Use a series for close eigenvalues to avoid subtractive cancellation.
+    The name is retained so existing callers and derivative rules still work.
+    """
+        low = jnp.minimum(jnp.minimum(a, b), c)
+        high = jnp.maximum(jnp.maximum(a, b), c)
+        middle = jnp.maximum(jnp.minimum(a, b), jnp.minimum(jnp.maximum(a, b), c))
+        span = high - low
+        small = span <= 0.5
+        direct = (expDerivative(middle, high) - expDerivative(low, middle)) / jnp.where(small, 1.0, span)
 
-    polymerStretch.defjvp(polymerStretchJVP)
+        # Evaluate close eigenvalues using the exponential series to avoid cancellation.
+        x = jnp.where(small, low - high, 0.0)
+        y = jnp.where(small, middle - high, 0.0)
+        previous = jnp.ones_like(span)
+        current = x + y
+        series = 0.5 * previous + current / 6.0
+        factorial = 6.0
+        for order in range(2, 18):
+            following = (x + y) * current - x * y * previous
+            previous, current = current, following
+            factorial *= order + 2
+            series = series + current / factorial
+        return jnp.where(small, jnp.exp(high) * series, direct)
 
+    # Shared derivative of the log-conformation conversion, in eigenvector coordinates.
+    def logDerivative(mu, changePsi, value, changeValue, divided):
+        """Apply the derivative of the logarithm conversion in eigenvector coordinates.
 
-    def polymerReactionJVP(inputs, input_changes):
-        P, GradU, parameters = inputs
-        changeP, changeGradU, changeParameters = input_changes
-        Wi, L, Re, mus, mup, Sc = DEFAULT_PARAMETERS if parameters is None else parameters
-        changeWi, changeL = (0., 0.) if parameters is None else changeParameters[:2]
-        value = polymerReaction(P, GradU, parameters)
-        _, changeStretching = jax.jvp(polymerStretch, (P, GradU), (changeP, changeGradU))
-        (_, lam, R), (changeA, _, _) = jax.jvp(polymerValues, (P,), (changeP,))
-        RT = R.transpose(0, 2, 1)
-        inverse = (R*(1./lam)[:,None,:]) @ RT
-        gap = L*L - jnp.sum(lam, axis=1)
-        changeF = (L*L - 3.)*jnp.trace(changeA, axis1=1, axis2=2)/gap**2
-        changeF = changeF + 2.*L*(3. - jnp.sum(lam, axis=1))*changeL/gap**2
-        changeRelaxation = (-inverse @ changeA @ inverse - changeF[:,None,None]*jnp.eye(3)[None,:,:])/Wi
-        f = (L*L - 3.)/gap
-        changeRelaxation = changeRelaxation - (inverse - f[:,None,None]*jnp.eye(3)[None,:,:])*changeWi/Wi**2
-        return value, changeStretching + polymerVector(changeRelaxation)
+    mu: log eigenvalues; changePsi: perturbation of log-conformation.
+    value/changeValue: the tensor contribution and its perturbation in the
+    same eigenbasis. divided contains first exponential derivative factors.
+    The second derivative term accounts for the changing conversion map.
+    """
+        second = expSecondDerivative(mu[:, :, None, None], mu[:, None, :, None], mu[:, None, None, :])
+        changeExp = jnp.einsum("bikj,bik,bkj->bij", second, changePsi, value)
+        changeExp = changeExp + jnp.einsum("bikj,bik,bkj->bij", second, value, changePsi)
+        return (changeValue - changeExp) / divided
 
-
-    polymerReaction.defjvp(polymerReactionJVP)
-
-
-    def polymerValuesJVP(inputs, input_changes):
-        P, = inputs
-        changeP, = input_changes
-        A, lam, R = polymerValues(P)
-        RT = R.transpose(0, 2, 1)
-        changeP = RT @ polymerMatrix(changeP) @ R
-        mu = jnp.log(lam)
-        changeA = expDerivative(mu[:,:,None], mu[:,None,:])*changeP
-        #Eigenvectors are auxiliary coordinates, not differentiable physical outputs.
-        changeLam = lam*jnp.diagonal(changeP, axis1=1, axis2=2)
-        return (A, lam, R), (R @ changeA @ RT, changeLam, jnp.zeros_like(R))
-
-
-    polymerValues.defjvp(polymerValuesJVP)
-
-
-    def matrixExpJVP(inputs, input_changes):
-        Psi, = inputs
-        changePsi, = input_changes
-        changePsi = 0.5*(changePsi + changePsi.T)
-        value = matrix_exp_3x3(Psi)
-        mu, R = jnp.linalg.eigh(Psi)
-        changePsi = R.T @ changePsi @ R
-        changeA = expDerivative(mu[:,None], mu[None,:])*changePsi
-        return value, R @ changeA @ R.T
-
-
-    matrix_exp_3x3.defjvp(matrixExpJVP)
-
-
+    # Convert a conformation contribution into its log-conformation contribution.
     @jax.custom_jvp
     def logTensor(A, contribution, lam, R):
-        RT = R.transpose(0, 2, 1)
-        mu = jnp.log(lam)
-        divided = 1./expDerivative(mu[:,:,None], mu[:,None,:])
-        return R @ (divided*(RT @ contribution @ R)) @ RT
+        """Convert a conformation contribution into its log-conformation contribution."""
+        eigenvectors_transposed = R.transpose(0, 2, 1)
+        log_eigenvalues = jnp.log(lam)
+        derivative_coefficients = 1.0 / expDerivative(log_eigenvalues[:, :, None], log_eigenvalues[:, None, :])
+        return R @ (derivative_coefficients * (eigenvectors_transposed @ contribution @ R)) @ eigenvectors_transposed
 
-
-    def logTensorJVP(inputs, input_changes):
-        A, contribution, lam, R = inputs
-        changeA, changeContribution, _, _ = input_changes
-        changeA = 0.5*(changeA + changeA.transpose(0, 2, 1))
-        value = logTensor(A, contribution, lam, R)
-        RT = R.transpose(0, 2, 1)
-        mu = jnp.log(lam)
-        divided = expDerivative(mu[:,:,None], mu[:,None,:])
-        changePsi = (RT @ changeA @ R)/divided
-        logContribution = RT @ value @ R
-        changeValue = logDerivative(mu, changePsi, logContribution, RT @ changeContribution @ R, divided)
-        return value, R @ changeValue @ RT
-
-
-    logTensor.defjvp(logTensorJVP)
-
-
+    # The original local relaxation solve, expressed as a complete tensor map.
     @jax.custom_jvp
     def logRelaxation(Psi_known, coe, L):
-        mu_known, R = jnp.linalg.eigh(Psi_known)
+        """The original local relaxation solve, expressed as a complete tensor map."""
+        mu_known, R = cuda_eigh(Psi_known)
         mu, lam, f, Tknown, Tfinal, gapknown, gapfinal, ok = implicit_log_relaxation(mu_known, coe, L)
         RT = R.transpose(0, 2, 1)
-        Psi = (R*mu[:,None,:]) @ RT
-        A = (R*lam[:,None,:]) @ RT
+        Psi = (R * mu[:, None, :]) @ RT
+        A = (R * lam[:, None, :]) @ RT
         return Psi, A, lam, R, f, Tknown, Tfinal, gapknown, gapfinal, ok
 
-
-    def logRelaxationJVP(inputs, input_changes):
-        Psi_known, coe, L = inputs
-        changeKnown, changeCoe, changeL = input_changes
-        changeKnown = 0.5*(changeKnown + changeKnown.transpose(0, 2, 1))
-        value = logRelaxation(Psi_known, coe, L)
-        Psi, A, lam, R, f, Tknown, Tfinal, gapknown, gapfinal, ok = value
-        RT = R.transpose(0, 2, 1)
-        mu = jnp.log(lam)
-        divided = expDerivative(mu[:,:,None], mu[:,None,:])
-        inverseDivided = expDerivative(-mu[:,:,None], -mu[:,None,:])
-        traceA = jnp.sum(lam, axis=1)
-        gap = L*L - traceA
-        externalF = 2.*L*(3. - traceA)*changeL/gap**2
-        diagonal = jnp.eye(3)[None,:,:]
-        rhs = RT @ changeKnown @ R + changeCoe*(1./lam - f[:,None])[:,None,:]*diagonal
-        rhs = rhs - coe*externalF[:,None,None]*diagonal
-        changePsi = rhs/(1. + coe*inverseDivided)
-        matrix = (1. + coe/lam)[:,:,None]*diagonal
-        matrix = matrix + (coe*(L*L - 3.)/gap**2)[:,None,None]*lam[:,None,:]
-        changeDiagonal = jnp.linalg.solve(matrix, jnp.diagonal(rhs, axis1=1, axis2=2)[...,None])[...,0]
-        changePsi = changePsi*(1. - diagonal) + changeDiagonal[:,:,None]*diagonal
-        changeA = R @ (divided*changePsi) @ RT
-        changePsi = R @ changePsi @ RT
-        changeLam = lam*changeDiagonal
-        changeFinal = jnp.sum(changeLam, axis=1)
-        changeF = (L*L - 3.)*changeFinal/gap**2 + externalF
-        changeKnownTrace = jnp.trace(jax.jvp(jax.vmap(matrix_exp_3x3), (Psi_known,), (changeKnown,))[1], axis1=1, axis2=2)
-        knownTrace = jnp.trace(jax.vmap(matrix_exp_3x3)(Psi_known), axis1=1, axis2=2)
-        changeKnownTrace = jax.jvp(jnp.max, (knownTrace,), (changeKnownTrace,))[1]
-        changeFinal = jax.jvp(jnp.max, (traceA,), (changeFinal,))[1]
-        changes = (changePsi, changeA, changeLam, jnp.zeros_like(R), changeF, changeKnownTrace,
-            changeFinal, 2.*L*changeL - changeKnownTrace, 2.*L*changeL - changeFinal, jnp.zeros(ok.shape, dtype=jax.dtypes.float0))
-        factor = jnp.where(ok, 1., jnp.nan)
-        changes = tuple(factor*change for change in changes[:-1]) + changes[-1:]
-        return value, changes
-
-
-    logRelaxation.defjvp(logRelaxationJVP)
-
-
+    # Evaluate the local derivative used by the implicit polymer solve.
+    @cuda_jacobian(DEFAULT_PARAMETERS)
     @jax.jit
     def polymerJacobian(P, GradU, parameters=None):
-        Wi, L, Re, mus, mup, Sc = DEFAULT_PARAMETERS if parameters is None else parameters
-        # Differentiate the stiff relaxation exactly. The exponential divided
-        # difference has its analytic limit when two eigenvalues coincide.
-        A, lam, R = polymerValues(P)
-        mu = jnp.log(lam)
-        distance = jnp.abs(mu[:,:,None] - mu[:,None,:])
-        divided = -jnp.expm1(-distance)/jnp.where(distance == 0., 1., distance)
-        divided = jnp.where(distance == 0., 1., divided)
-        inverseDivided = jnp.maximum(1./lam[:,:,None], 1./lam[:,None,:])*divided
-        gap = L*L - jnp.sum(lam, axis=1)
-        f = (L*L - 3.)/gap
+        # Reuse the analytical reaction JVP; cache its common intermediates once.
+        """Build the six-by-six local reaction Jacobian in every cell.
+
+    Linearise the analytical reaction rule once at P (six log components).
+    Apply it to each of the six coordinate directions sequentially.
+    Each result is one Jacobian column; transpose to (cells, rows, columns).
+    """
+        _, derivative = jax.linearize(lambda trial_log_conformation: polymerReaction(trial_log_conformation, GradU, parameters), P)
 
         def column(j):
-            unit = jnp.zeros_like(P).at[:,j].set(1.)
-            Z = polymerMatrix(unit)
-            # R.T @ Z @ R, then R @ inverseDerivative @ R.T.
-            rotated = jnp.sum(R[:,:,:,None]*Z[:,:,None,:], axis=1)
-            rotated = jnp.sum(rotated[:,:,:,None]*R[:,None,:,:], axis=2)
-            inverseDerivative = inverseDivided*rotated
-            inverseDerivative = jnp.sum(R[:,:,:,None]*inverseDerivative[:,None,:,:], axis=2)
-            inverseDerivative = jnp.sum(inverseDerivative[:,:,None,:]*R[:,None,:,:], axis=3)
-            traceDerivative = jnp.sum(lam*jnp.diagonal(rotated, axis1=1, axis2=2), axis=1)
-            relaxation = -(inverseDerivative + (f*traceDerivative/gap)[:,None,None]*jnp.eye(3)[None,:,:])/Wi
-            # Only the smooth stretching map uses a central numerical derivative;
-            # no eigenvector automatic differentiation or singular f differences.
-            step = jnp.finfo(P.dtype).eps**(1./3.)*(1. + jnp.abs(P[:,j]))
-            change = unit*step[:,None]
-            stretching = (polymerStretch(P + change, GradU) - polymerStretch(P - change, GradU))/(2.*step[:,None])
-            return stretching + polymerVector(relaxation)
+            direction = jnp.zeros_like(P).at[:, j].set(1.0)
+            return derivative(direction)
 
-        # A native loop compiles this local derivative once, rather than expanding
-        # six copies of its eigendecompositions inside every Newton stage.
         return jax.lax.map(column, jnp.arange(6)).transpose(1, 2, 0)
 
-
+    # Transport log-conformation using the selected advection scheme.
     @mesh_jit
     def polymerAdvection(P, F, *, mesh_data=None):
-        value = divergence_advection(F, mesh_data['A_inv_psi'], polymerMatrix(P).reshape(Ncells, 9), mesh_data['psi_bc'],
-            mesh_data['psi_dirichlet_faces'], mesh_data['psi_neumann_faces'], mesh_data=mesh_data)
-        return polymerVector(value.reshape(Ncells, 3, 3))
+        """Transport log-conformation using the selected advection scheme."""
+        trial_log_conformation = divergence_advection(F, mesh_data["A_inv_psi"], polymerMatrix(P).reshape(Ncells, 9), mesh_data["psi_bc"],
+                                                      mesh_data["psi_dirichlet_faces"], mesh_data["psi_neumann_faces"], mesh_data=mesh_data,)
+        return polymerVector(trial_log_conformation.reshape(Ncells, 3, 3))
 
-
+    # Combine polymer reaction, advection and optional diffusion.
     @mesh_jit
     def polymerRhs(P, F, GradU, *, mesh_data=None):
-        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
-        beta = mus/(mus + mup)
-        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
-        value = polymerReaction(P, GradU, mesh_data['parameters']) - polymerAdvection(P, F, mesh_data=mesh_data)
+        """Combine polymer reaction, advection and optional diffusion.
+
+    Physical parameter order: (Wi, L, Re, mus, mup, Sc).
+
+    """
+        weissenberg_number, extensibility_limit, reynolds_number, solvent_viscosity, polymer_viscosity, schmidt_number = mesh_data["parameters"]
+        solvent_viscosity_ratio = solvent_viscosity / (solvent_viscosity + polymer_viscosity)
+        diffusion_strength = solvent_viscosity_ratio / (reynolds_number * schmidt_number) if ENABLE_DIFFUSION else 0.0
+        trial_log_conformation = polymerReaction(P, GradU, mesh_data["parameters"]) - polymerAdvection(P, F, mesh_data=mesh_data)
         if ENABLE_DIFFUSION:
-            A, lam, R = polymerValues(P)
-            value = value + polymerVector(MAD_diffusion(A, lam, R, mesh_data=mesh_data).reshape(Ncells, 3, 3))
-        return value
+            conformation, conformation_eigenvalues, eigenvectors = polymerValues(P)
+            trial_log_conformation = trial_log_conformation + polymerVector(
+                MAD_diffusion(conformation, conformation_eigenvalues, eigenvectors, mesh_data=mesh_data).reshape(Ncells, 3, 3))
+        return trial_log_conformation
 
-
-    #==============================================================================================================
-    #Implicit polymer solve and its backward rule
-    #==============================================================================================================
+    # Solve the nonlinear polymer stage with the current velocity and flux.
     @mesh_jit
     def implicitPolymerNative(known, guess, U, F, Ubc, h, *, mesh_data=None):
-        Wi, L, Re, mus, mup, Sc = mesh_data['parameters']
-        beta = mus/(mus + mup)
-        kMAD = beta/(Re*Sc) if ENABLE_DIFFUSION else 0.0
-        GradU = gradient(U, mesh_data['A_inv_velocity'], phi_face_bc=Ubc, dirichlet_faces=mesh_data['velocity_dirichlet_faces'],
-            neumann_faces=mesh_data['velocity_neumann_faces'], face_flux=F, mesh_data=mesh_data)
-        target = POLYMER_ATOL + POLYMER_RTOL*jnp.maximum(1., jnp.max(jnp.abs(known)))
+        """Solve one implicit polymer stage with Picard, Newton and backtracking.
 
-        def fullResidual(P):
-            return P - known - h*polymerRhs(P, F, GradU, mesh_data=mesh_data)
+    known: six-component log-conformation right-hand side; guess: initial guess.
+    U/F/Ubc: cell velocity, face volume flux and boundary velocity.
+    h: implicit stage timestep. Return the solved log-conformation,
+    conformation/eigensystem, polymer RHS, success flag and residual norm.
 
-        def admissible(P):
-            A, lam, R = polymerValues(P)
-            return jnp.all(jnp.isfinite(lam)) & jnp.all(lam > 0.) & jnp.all(jnp.sum(lam, axis=1) < L*L)
+    Velocity is fixed during this stage. Each Picard iteration freezes the
+    advection linearisation and the specified diffusion linearisation.
+    Newton updates the local reaction Jacobian. GMRES applies the Newton
+    operator with a right local-block preconditioner. Backtracking accepts
+    only a decreasing residual with positive conformation eigenvalues and
+    trace below L^2. The full nonlinear residual decides Picard convergence.
 
-        def norm(r):
-            return jnp.max(jnp.abs(r))
+    Physical parameter order: (Wi, L, Re, mus, mup, Sc).
 
-        r = fullResidual(guess)
+    """
+        weissenberg_number, extensibility_limit, reynolds_number, solvent_viscosity, polymer_viscosity, schmidt_number = mesh_data["parameters"]
+        solvent_viscosity_ratio = solvent_viscosity / (solvent_viscosity + polymer_viscosity)
+        diffusion_strength = solvent_viscosity_ratio / (reynolds_number * schmidt_number) if ENABLE_DIFFUSION else 0.0
+        velocity_gradient = gradient(U, mesh_data["A_inv_velocity"], phi_face_bc=Ubc, dirichlet_faces=mesh_data["velocity_dirichlet_faces"],
+                                     neumann_faces=mesh_data["velocity_neumann_faces"], face_flux=F, mesh_data=mesh_data,)
+        residual_tolerance = POLYMER_ATOL + POLYMER_RTOL * jnp.maximum(1.0, jnp.max(jnp.abs(known)))
 
-        def picardCondition(c):
-            k, P, r, ok = c
-            return (k < POLYMER_MAX_PICARD) & jnp.isfinite(norm(r)) & (norm(r) > target) & ok
+        def full_polymer_residual(log_conformation_components):
+            return log_conformation_components - known - h * polymerRhs(log_conformation_components, F, velocity_gradient, mesh_data=mesh_data)
 
-        def picard(c):
-            k, P, r, ok = c
-            base = P
-            adv = polymerAdvection(base, F, mesh_data=mesh_data)
+        def admissible(log_conformation_components):
+            conformation, conformation_eigenvalues, eigenvectors = polymerValues(log_conformation_components)
+            return (
+                jnp.all(jnp.isfinite(conformation_eigenvalues))
+                & jnp.all(conformation_eigenvalues > 0.0)
+                & jnp.all(jnp.sum(conformation_eigenvalues, axis=1) < extensibility_limit * extensibility_limit)
+            )
 
-            def advLinear(Z):
-                return jax.jvp(lambda Q: polymerAdvection(Q, F, mesh_data=mesh_data), (base,), (Z,))[1]
+        def norm(full_residual):
+            return jnp.max(jnp.abs(full_residual))
+
+        full_residual = full_polymer_residual(guess)
+
+        def continue_picard(iteration_values):
+            picard_iteration, log_conformation_components, full_residual, stage_ok = iteration_values
+            return (
+                (picard_iteration < POLYMER_MAX_PICARD)
+                & jnp.isfinite(norm(full_residual))
+                & (norm(full_residual) > residual_tolerance)
+                & stage_ok
+            )
+
+        def picard_iteration_step(iteration_values):
+            picard_iteration, log_conformation_components, full_residual, stage_ok = iteration_values
+            picard_base = log_conformation_components
+            # The Picard base stays fixed throughout its Newton/GMRES solves.
+            advection_at_picard_base, advection_linear_action = jax.linearize(
+                lambda trial_log_conformation: polymerAdvection(trial_log_conformation, F, mesh_data=mesh_data), picard_base
+            )
 
             if not ENABLE_DIFFUSION:
-                diffusionBase = jnp.zeros_like(base)
+                diffusion_at_picard_base = jnp.zeros_like(picard_base)
 
-                def diffusionLinear(Z):
-                    return jnp.zeros_like(Z)
+                def diffusion_linear_action(log_conformation_direction):
+                    return jnp.zeros_like(log_conformation_direction)
+
             else:
-                A, lam, R = polymerValues(base)
-                RT = R.transpose(0, 2, 1)
-                kappa, kappaLinear = jax.linearize(lambda value: MAD_coefficient(value, mesh_data=mesh_data), A)
-                lapA = laplacian_A(A, mesh_data=mesh_data)
-                diffusionBase = polymerVector(MAD_diffusion(A, lam, R, mesh_data=mesh_data, kappa=kappa, lapA=lapA).reshape(Ncells, 3, 3))
-                mu = jnp.log(lam)
-                distance = jnp.abs(mu[:,:,None] - mu[:,None,:])
-                divided = -jnp.expm1(-distance)/jnp.where(distance == 0., 1., distance)
-                divided = jnp.where(distance == 0., 1., divided)
-                expDivided = jnp.maximum(lam[:,:,None], lam[:,None,:])*divided
-                gap = lam[:,:,None] - lam[:,None,:]
-                logDivided = 1./expDerivative(mu[:,:,None], mu[:,None,:])
-                zero_bc = jnp.zeros((Nfaces, 9), dtype=base.dtype)
+                conformation, conformation_eigenvalues, eigenvectors = polymerValues(picard_base)
+                eigenvectors_transposed = eigenvectors.transpose(0, 2, 1)
+                kappa, kappaLinear = jax.linearize(
+                    lambda trial_log_conformation: MAD_coefficient(trial_log_conformation, mesh_data=mesh_data), conformation
+                )
+                lapA = laplacian_A(conformation, mesh_data=mesh_data)
+                diffusion_at_picard_base = polymerVector(
+                    MAD_diffusion(conformation, conformation_eigenvalues, eigenvectors, mesh_data=mesh_data, kappa=kappa, lapA=lapA).reshape(
+                        Ncells, 3, 3
+                    )
+                )
+                log_eigenvalues = jnp.log(conformation_eigenvalues)
+                distance = jnp.abs(log_eigenvalues[:, :, None] - log_eigenvalues[:, None, :])
+                derivative_coefficients = -jnp.expm1(-distance) / jnp.where(distance == 0.0, 1.0, distance)
+                derivative_coefficients = jnp.where(distance == 0.0, 1.0, derivative_coefficients)
+                exponential_derivative_coefficients = (
+                    jnp.maximum(conformation_eigenvalues[:, :, None], conformation_eigenvalues[:, None, :]) * derivative_coefficients
+                )
+                gap = conformation_eigenvalues[:, :, None] - conformation_eigenvalues[:, None, :]
+                logarithm_derivative_coefficients = 1.0 / expDerivative(log_eigenvalues[:, :, None], log_eigenvalues[:, None, :])
+                zero_bc = jnp.zeros((Nfaces, 9), dtype=picard_base.dtype)
 
                 # Linearize conformation and kappa; freeze the local logarithm map.
-                def diffusionLinear(Z):
-                    rotated = RT @ polymerMatrix(Z) @ R
-                    changeA = (R @ (expDivided*rotated) @ RT).reshape(Ncells, 9)
-                    op = mesh_data['polymer_operator_gpu']
-                    if 'L' in op:
-                        lap = op['L'] @ changeA
-                        if 'JS' in op:
-                            flux = op['JS'] @ changeA
+                def diffusion_linear_action(log_conformation_direction):
+                    rotated = eigenvectors_transposed @ polymerMatrix(log_conformation_direction) @ eigenvectors
+                    conformation_change = (eigenvectors @ (exponential_derivative_coefficients * rotated) @ eigenvectors_transposed).reshape(
+                        Ncells, 9
+                    )
+                    op = mesh_data["polymer_operator_gpu"]
+                    if "L" in op:
+                        lap = op["L"] @ conformation_change
+                        if "JS" in op:
+                            flux = op["JS"] @ conformation_change
                             flux = flux - tensor_boundary(flux, mesh_data=mesh_data)
-                            lap = lap + (mesh_data['face_divergence'] @ flux)/mesh_data['cell_volumes'][:,None]
+                            lap = lap + (mesh_data["face_divergence"] @ flux) / mesh_data["cell_volumes"][:, None]
                     else:
-                        lap = laplacian_quadratic(changeA, mesh_data['q_polymer'], zero_bc,
-                            mesh_data['psi_dirichlet_faces'], mesh_data['psi_neumann_faces'], zero_bc, mesh_data=mesh_data)
-                    changeD = kappa[:,None,None]*lap.reshape(Ncells, 3, 3) + kappaLinear(changeA.reshape(Ncells, 3, 3))[:,None,None]*lapA
-                    return polymerVector(R @ (logDivided*(RT @ changeD @ R)) @ RT)
+                        lap = laplacian_quadratic(
+                            conformation_change,
+                            mesh_data["q_polymer"],
+                            zero_bc,
+                            mesh_data["psi_dirichlet_faces"],
+                            mesh_data["psi_neumann_faces"],
+                            zero_bc,
+                            mesh_data=mesh_data,
+                        )
+                    changeD = (
+                        kappa[:, None, None] * lap.reshape(Ncells, 3, 3)
+                        + kappaLinear(conformation_change.reshape(Ncells, 3, 3))[:, None, None] * lapA
+                    )
+                    return polymerVector(
+                        eigenvectors
+                        @ (logarithm_derivative_coefficients * (eigenvectors_transposed @ changeD @ eigenvectors))
+                        @ eigenvectors_transposed
+                    )
 
-            def frozenResidual(Q):
-                return Q - known + h*(adv + advLinear(Q - base)) - h*(polymerReaction(Q, GradU, mesh_data['parameters']) + diffusionBase + diffusionLinear(Q - base))
+            def frozen_polymer_residual(newton_log_conformation):
+                return (
+                    newton_log_conformation - known + h * (advection_at_picard_base + advection_linear_action(newton_log_conformation - picard_base)) - 
+                    h * (polymerReaction(newton_log_conformation, velocity_gradient, mesh_data["parameters"]) + diffusion_at_picard_base
+                          + diffusion_linear_action(newton_log_conformation - picard_base)))
 
-            rr = frozenResidual(P)
+            newton_residual = frozen_polymer_residual(log_conformation_components)
 
-            def newtonCondition(c):
-                it, Q, rr, good = c
-                return (it < POLYMER_MAX_NEWTON) & (norm(rr) > target*.1) & good
+            def continue_newton(iteration_values):
+                newton_iteration, newton_log_conformation, newton_residual, newton_ok = iteration_values
+                return (newton_iteration < POLYMER_MAX_NEWTON) & (norm(newton_residual) > residual_tolerance * 0.1) & newton_ok
 
-            def newton(c):
-                it, Q, rr, good = c
-                local = polymerJacobian(Q, GradU, mesh_data['parameters'])
-                diagonal = jnp.eye(6)[None,:,:] - h*local
+            def newton_iteration_step(iteration_values):
+                newton_iteration, newton_log_conformation, newton_residual, newton_ok = iteration_values
+                reaction_jacobian = polymerJacobian(newton_log_conformation, velocity_gradient, mesh_data["parameters"])
+                local_newton_blocks = jnp.eye(6)[None, :, :] - h * reaction_jacobian
 
-                def precondition(v):
-                    return jnp.linalg.solve(diagonal, v.reshape(Ncells, 6)[...,None])[...,0].reshape(-1)
+                def apply_local_block_inverse(v):
+                    return jnp.linalg.solve(local_newton_blocks, v.reshape(Ncells, 6)[..., None])[..., 0].reshape(-1)
 
-                def action(v):
-                    Z = v.reshape(Ncells, 6)
-                    result = Z + h*advLinear(Z) - h*jnp.einsum('cij,cj->ci', local, Z) - h*diffusionLinear(Z)
+                def apply_newton_operator(v):
+                    log_conformation_direction = v.reshape(Ncells, 6)
+                    result = (
+                        log_conformation_direction
+                        + h * advection_linear_action(log_conformation_direction)
+                        - h * jnp.einsum("cij,cj->ci", reaction_jacobian, log_conformation_direction)
+                        - h * diffusion_linear_action(log_conformation_direction)
+                    )
                     return result.reshape(-1)
 
-                length = jnp.linalg.norm(rr)
+                residual_length = jnp.linalg.norm(newton_residual)
 
-                def right(y):
-                    return action(precondition(y))
+                def apply_right_preconditioned_operator(preconditioned_update):
+                    return apply_newton_operator(apply_local_block_inverse(preconditioned_update))
 
-                y, _ = gmres(right, -rr.reshape(-1)/length, tol=1e-11, atol=0., restart=30, maxiter=10, solve_method='incremental')
-                change = (length*precondition(y)).reshape(Ncells, 6)
-                linearError = jnp.linalg.norm(action(change.reshape(-1)) + rr.reshape(-1))
-                linearOk = jnp.isfinite(linearError) & (linearError <= 1e-8*length)
-                old = norm(rr)
+                preconditioned_update, _ = gmres(apply_right_preconditioned_operator, -newton_residual.reshape(-1) / residual_length, tol=1e-11,
+                                                 atol=0.0, restart=30, maxiter=10, solve_method="incremental",)
+                newton_update = (residual_length * apply_local_block_inverse(preconditioned_update)).reshape(Ncells, 6)
+                linear_residual_norm = jnp.linalg.norm(apply_newton_operator(newton_update.reshape(-1)) + newton_residual.reshape(-1))
+                linear_solve_ok = jnp.isfinite(linear_residual_norm) & (linear_residual_norm <= 1e-8 * residual_length)
+                previous_residual_norm = norm(newton_residual)
 
-                def trial(alpha):
-                    value = Q + alpha*change
-                    error = frozenResidual(value)
-                    accept = admissible(value) & jnp.isfinite(norm(error)) & (norm(error) < old)
-                    return value, error, accept
+                def evaluate_trial_step(step_fraction):
+                    trial_log_conformation = newton_log_conformation + step_fraction * newton_update
+                    trial_residual = frozen_polymer_residual(trial_log_conformation)
+                    trial_is_admissible = (
+                        admissible(trial_log_conformation)
+                        & jnp.isfinite(norm(trial_residual))
+                        & (norm(trial_residual) < previous_residual_norm)
+                    )
+                    return trial_log_conformation, trial_residual, trial_is_admissible
 
-                alpha = jnp.asarray(1., dtype=Q.dtype)
-                value, error, accept = trial(alpha)
+                step_fraction = jnp.asarray(1.0, dtype=newton_log_conformation.dtype)
+                trial_log_conformation, trial_residual, trial_is_admissible = evaluate_trial_step(step_fraction)
 
-                def lsCondition(c):
-                    return (c[0] < 20) & ~c[4]
+                def continue_backtracking(iteration_values):
+                    return (iteration_values[0] < 20) & ~iteration_values[4]
 
-                def ls(c):
-                    count, alpha, value, error, accept = c
-                    alpha = alpha*.5
-                    value, error, accept = trial(alpha)
-                    return count + 1, alpha, value, error, accept
+                def halve_newton_step(iteration_values):
+                    count, step_fraction, trial_log_conformation, trial_residual, trial_is_admissible = iteration_values
+                    step_fraction = step_fraction * 0.5
+                    trial_log_conformation, trial_residual, trial_is_admissible = evaluate_trial_step(step_fraction)
+                    return (count + 1, step_fraction, trial_log_conformation, trial_residual, trial_is_admissible)
 
-                count, alpha, value, error, accept = jax.lax.while_loop(lsCondition, ls, (jnp.asarray(0), alpha, value, error, accept))
-                jax.lax.cond(~(linearOk & accept),
-                    lambda _: jax.debug.print('POLYMER_INNER_FAIL linear={l} line_search={a} relative_linear={r:.3e}',
-                        l=linearOk, a=accept, r=linearError/length, ordered=True), lambda _: None, None)
-                return it + 1, jnp.where(accept, value, Q), jnp.where(accept, error, rr), good & linearOk & accept
+                count, step_fraction, trial_log_conformation, trial_residual, trial_is_admissible = jax.lax.while_loop(
+                    continue_backtracking,
+                    halve_newton_step,
+                    (jnp.asarray(0), step_fraction, trial_log_conformation, trial_residual, trial_is_admissible),
+                )
+                jax.lax.cond(
+                    ~(linear_solve_ok & trial_is_admissible),
+                    lambda _: jax.debug.print(
+                        "POLYMER_INNER_FAIL linear={l} line_search={a} relative_linear={r:.3e}",
+                        l=linear_solve_ok,
+                        a=trial_is_admissible,
+                        r=linear_residual_norm / residual_length,
+                        ordered=True,
+                    ),
+                    lambda _: None,
+                    None,
+                )
+                return (
+                    newton_iteration + 1,
+                    jnp.where(trial_is_admissible, trial_log_conformation, newton_log_conformation),
+                    jnp.where(trial_is_admissible, trial_residual, newton_residual),
+                    newton_ok & linear_solve_ok & trial_is_admissible,
+                )
 
-            it, P, rr, ok = jax.lax.while_loop(newtonCondition, newton, (jnp.asarray(0), P, rr, ok))
-            return k + 1, P, fullResidual(P), ok
+            newton_iteration, log_conformation_components, newton_residual, stage_ok = jax.lax.while_loop(
+                continue_newton, newton_iteration_step, (jnp.asarray(0), log_conformation_components, newton_residual, stage_ok)
+            )
+            return (picard_iteration + 1, log_conformation_components, full_polymer_residual(log_conformation_components), stage_ok)
 
-        k, P, r, ok = jax.lax.while_loop(picardCondition, picard, (jnp.asarray(0), guess, r, jnp.asarray(True)))
-        iteration_ok = ok
-        A, lam, R = polymerValues(P)
-        ok = ok & admissible(P) & jnp.isfinite(norm(r)) & (norm(r) <= target)
-        jax.lax.cond(~ok,
-            lambda _: jax.debug.print('POLYMER_FAIL h={h:.3e} picard={k} inner_ok={o} residual={r:.3e} target={t:.3e}',
-                h=h, k=k, o=iteration_ok, r=norm(r), t=target, ordered=True), lambda _: None, None)
-        return P, A, lam, R, polymerRhs(P, F, GradU, mesh_data=mesh_data), ok, norm(r)
-
-
-    @mesh_jit
-    def polymerStageResidual(P, x, *, mesh_data=None):
-        known, U, F, Ubc, h, parameters = x
-        mesh_data = dict(mesh_data, parameters=parameters)
-        GradU = gradient(U, mesh_data['A_inv_velocity'], phi_face_bc=Ubc, dirichlet_faces=mesh_data['velocity_dirichlet_faces'],
-            neumann_faces=mesh_data['velocity_neumann_faces'], face_flux=F, mesh_data=mesh_data)
-        return P - known - h*polymerRhs(P, F, GradU, mesh_data=mesh_data)
-
-
-    @jax.custom_vjp
-    def implicitPolymerAD(x, guess, mesh_data):
-        known, U, F, Ubc, h, parameters = x
-        mesh_data = dict(mesh_data, parameters=parameters)
-        P, _, _, _, _, ok, error = implicitPolymerNative(known, guess, U, F, Ubc, h, mesh_data=mesh_data)
-        return P, ok, error
-
-
-    def implicitPolymerForward(x, guess, mesh_data):
-        known, U, F, Ubc, h, parameters = x
-        mesh_data = dict(mesh_data, parameters=parameters)
-        P, _, _, _, _, ok, error = implicitPolymerNative(known, guess, U, F, Ubc, h, mesh_data=mesh_data)
-        return (P, ok, error), (P, x, mesh_data, ok)
-
-
-    def implicitPolymerBackward(saved, gradients):
-        P, x, mesh_data, ok = saved
-        known, U, F, Ubc, h, parameters = x
-        mesh_data = dict(mesh_data, parameters=parameters)
-        grad_P, _, _ = gradients
-
-        #Reuse local reaction blocks only as a preconditioner for the full residual.
-        GradU = gradient(U, mesh_data['A_inv_velocity'], phi_face_bc=Ubc, dirichlet_faces=mesh_data['velocity_dirichlet_faces'],
-            neumann_faces=mesh_data['velocity_neumann_faces'], face_flux=F, mesh_data=mesh_data)
-        diagonal = jnp.eye(6)[None,:,:] - h*polymerJacobian(P, GradU, mesh_data['parameters'])
-        M = lambda r: jnp.linalg.solve(diagonal.transpose(0, 2, 1), r[...,None])[...,0]
-        residual = lambda P, x: polymerStageResidual(P, x, mesh_data=mesh_data)
-        grad_x, converged, error = implicit_backward(residual, P, x, grad_P, M=M, return_status=True)
-        grad_x = jax.tree.map(lambda grad: jnp.where(ok & converged, grad, jnp.nan), grad_x)
-        return grad_x, None, None
+        picard_iteration, log_conformation_components, full_residual, stage_ok = jax.lax.while_loop(
+            continue_picard, picard_iteration_step, (jnp.asarray(0), guess, full_residual, jnp.asarray(True))
+        )
+        iteration_ok = stage_ok
+        conformation, conformation_eigenvalues, eigenvectors = polymerValues(log_conformation_components)
+        stage_ok = (
+            stage_ok & admissible(log_conformation_components) & jnp.isfinite(norm(full_residual)) & (norm(full_residual) <= residual_tolerance)
+        )
+        jax.lax.cond(
+            ~stage_ok,
+            lambda _: jax.debug.print(
+                "POLYMER_FAIL h={h:.3e} picard={k} inner_ok={o} residual={r:.3e} target={t:.3e}",
+                h=h,
+                k=picard_iteration,
+                o=iteration_ok,
+                r=norm(full_residual),
+                t=residual_tolerance,
+                ordered=True,
+            ),
+            lambda _: None,
+            None,
+        )
+        return (
+            log_conformation_components,
+            conformation,
+            conformation_eigenvalues,
+            eigenvectors,
+            polymerRhs(log_conformation_components, F, velocity_gradient, mesh_data=mesh_data),
+            stage_ok,
+            norm(full_residual),
+        )
+    return (MAD_coefficient, MAD_diffusion, expDerivative, expSecondDerivative, fene_stage1, fene_stage2, implicitPolymerNative,
+            implicit_log_relaxation, logDerivative, logRelaxation, logTensor, log_stretch_pair, matrix_exp_3x3, polymerAdvection,
+            polymerJacobian, polymerMatrix, polymerReaction, polymerRhs, polymerStretch, polymerValues, polymerVector, tau_stress,)
 
 
-    implicitPolymerAD.defvjp(implicitPolymerForward, implicitPolymerBackward)
-
-
+def build_implicit_polymer_stages(CORRECTION_RTOL, ENABLE_BACKPROP, POLYMER_MAX_PICARD, explicitMomentum, gradient, implicitPolymerAD,
+    implicitPolymerNative, jax, jnp, mesh_jit, pack_state, polymerMatrix, polymerRhs, polymerValues, stokesFluidStage, stokesStageMomentum):
     @mesh_jit
     def implicitPolymer(known, guess, U, F, Ubc, h, *, mesh_data=None):
+        """Choose the implicit polymer forward solve or its explicitly defined custom VJP."""
         if not ENABLE_BACKPROP:
             return implicitPolymerNative(known, guess, U, F, Ubc, h, mesh_data=mesh_data)
 
-        x = (known, U, F, Ubc, h, mesh_data['parameters'])
-        P, ok, error = implicitPolymerAD(x, guess, mesh_data)
-        A, lam, R = polymerValues(P)
-        GradU = gradient(U, mesh_data['A_inv_velocity'], phi_face_bc=Ubc, dirichlet_faces=mesh_data['velocity_dirichlet_faces'],
-            neumann_faces=mesh_data['velocity_neumann_faces'], face_flux=F, mesh_data=mesh_data)
-        return P, A, lam, R, polymerRhs(P, F, GradU, mesh_data=mesh_data), ok, error
+        x = (known, U, F, Ubc, h, mesh_data["parameters"])
+        log_conformation_components, stage_ok, trial_residual = implicitPolymerAD(x, guess, mesh_data)
+        conformation, conformation_eigenvalues, eigenvectors = polymerValues(log_conformation_components)
+        velocity_gradient = gradient(U, mesh_data["A_inv_velocity"], phi_face_bc=Ubc, dirichlet_faces=mesh_data["velocity_dirichlet_faces"],
+                                     neumann_faces=mesh_data["velocity_neumann_faces"], face_flux=F, mesh_data=mesh_data,)
+        return (log_conformation_components, conformation, conformation_eigenvalues, eigenvectors,
+                 polymerRhs(log_conformation_components, F, velocity_gradient, mesh_data=mesh_data), stage_ok, trial_residual,)
+
+    @mesh_jit
+    def stokesPolymerStageNative(x, guesses, *, mesh_data=None):
+        known, Ubc, h, parameters = x
+        mesh_data = dict(mesh_data, parameters=parameters)
+        U, p, vguess, P = guesses
+
+        def forcing(P):
+            return explicitMomentum(None, None, polymerMatrix(P), polymerValues(P)[0], Ubc, mesh_data=mesh_data)
+
+        def continue_stage(carry):
+            count, _, _, _, _, _, _, _, inner_ok, converged = carry
+            return (count < POLYMER_MAX_PICARD) & inner_ok & ~converged
+
+        def iterate(carry):
+            count, U, p, vguess, P, old_forcing, prev_r, omega, _, _ = carry
+            U, p, F, _, vguess, fluid_ok = stokesFluidStage(old_forcing, h, Ubc, (U, p, vguess), mesh_data=mesh_data, native=True)
+            P, _, _, _, _, polymer_ok, _ = implicitPolymerNative(known, P, U, F, Ubc, h, mesh_data=mesh_data)
+            new_forcing = forcing(P)
+            momentum, momentum_rhs = stokesStageMomentum(U, p, new_forcing, Ubc, h, mesh_data=mesh_data)
+            momentum_error = jnp.linalg.norm(momentum) / jnp.maximum(jnp.linalg.norm(momentum_rhs), 1e-30)
+            # Continuity was checked by the fluid solve and is independent of the polymer update.
+            inner_ok = fluid_ok & polymer_ok & jnp.isfinite(momentum_error)
+            converged = inner_ok & (momentum_error <= CORRECTION_RTOL)
+
+            r = new_forcing - old_forcing
+            diff = r - prev_r
+            denom = jnp.sum(diff * diff)
+            scale = jnp.maximum(jnp.sum(r * r), jnp.sum(prev_r * prev_r))
+            safe = (count > 0) & jnp.isfinite(denom) & (denom > 1e-14 * scale)
+            trial_omega = -omega * jnp.sum(prev_r * diff) / jnp.where(safe, denom, 1.0)
+            safe = safe & jnp.isfinite(trial_omega) & (trial_omega > 0)
+            trial_forcing = old_forcing + trial_omega * r
+            safe = safe & jnp.all(jnp.isfinite(trial_forcing))
+            next_forcing = jnp.where(safe, trial_forcing, new_forcing)
+            omega = jnp.where(safe, trial_omega, 1.0)
+
+            return count + 1, U, p, vguess, P, next_forcing, r, omega, inner_ok, converged
+
+        initial_forcing = forcing(P)
+        prev_r = jnp.zeros_like(initial_forcing)
+        omega = jnp.ones((), dtype=initial_forcing.dtype)
+        _, U, p, vguess, P, _, _, _, _, ok = jax.lax.while_loop(
+            continue_stage, iterate, (jnp.asarray(0), U, p, vguess, P, initial_forcing, prev_r, omega, jnp.asarray(True), jnp.asarray(False)))
+        return jnp.concatenate((pack_state(U, p), P.reshape(-1))), vguess, ok
+    return (implicitPolymer, stokesPolymerStageNative,)
 
 
-    return (
-        matrix_exp_3x3, MAD_diffusion, implicit_log_relaxation,
-        log_stretch_pair, fene_stage1, fene_stage2,
-        tau_stress, div_tau, polymerMatrix,
-        polymerVector, polymerValues, polymerStretch,
-        polymerReaction, polymerJacobian, polymerAdvection,
-        polymerRhs, implicitPolymer,
-    )
+def build_stokes_polymer_stage(ENABLE_BACKPROP, Ncells, gradient, jnp, polymerRhs, polymerValues, stokesPolymerStageAD, stokesPolymerStageNative,
+    stokesStageFlux, unpack_state):
+    def stokesPolymerStage(known, Pguess, h, Ubc, guesses, *, mesh_data=None):
+        x = (known, Ubc, h, mesh_data["parameters"])
+        guesses = (*guesses, Pguess)
+        if ENABLE_BACKPROP:
+            solution, vguess, ok = stokesPolymerStageAD(x, guesses, mesh_data)
+        else:
+            solution, vguess, ok = stokesPolymerStageNative(x, guesses, mesh_data=mesh_data)
+        U, p = unpack_state(solution[:4 * Ncells])
+        P = solution[4 * Ncells:].reshape(Ncells, 6)
+        F, W = stokesStageFlux(U, p, Ubc, mesh_data=mesh_data)
+        gradU = gradient(U, mesh_data["A_inv_velocity"], phi_face_bc=Ubc, dirichlet_faces=mesh_data["velocity_dirichlet_faces"],
+                         neumann_faces=mesh_data["velocity_neumann_faces"], face_flux=F, mesh_data=mesh_data)
+        rhs = polymerRhs(P, F, gradU, mesh_data=mesh_data)
+        A, eigenvalues, R = polymerValues(P)
+        max_known = jnp.max(jnp.sum(polymerValues(known)[1], axis=1))
+        max_trace = jnp.max(jnp.sum(eigenvalues, axis=1))
+        L2 = mesh_data["parameters"][1] ** 2
+        diagnostics = (max_known, max_trace, L2 - max_known, L2 - max_trace, ok)
+        return (U, p, F, W, vguess, ok), P, A, eigenvalues, R, rhs, diagnostics
+    return (stokesPolymerStage,)
