@@ -1,24 +1,7 @@
 # Numerical functions and setup moved from the supplied solver.
 
-def build_divergence(
-    Nfaces,
-    PSEUDO_2D,
-    USE_CUBISTA,
-    USE_MUSCL,
-    USE_SOU,
-    USE_VENKATAKRISHNAN_LIMITER,
-    coupled_boundary,
-    face_to_cell_sum,
-    gradient,
-    jax,
-    jnp,
-    mesh_jit,
-    quadratic_wls_coefficients,
-    same_velocity_operator,
-    theta,
-    vector_face_mask,
-    velocity_face_values,
-):
+def build_divergence(Nfaces, PSEUDO_2D, USE_CUBISTA, USE_MUSCL, USE_SOU, USE_VENKATAKRISHNAN_LIMITER, coupled_boundary, face_to_cell_sum,
+    gradient, jax, jnp, mesh_jit, quadratic_wls_coefficients, same_velocity_operator, theta, vector_face_mask, velocity_face_values):
     # ===========================================================================================================================================================
 
 
@@ -379,27 +362,11 @@ def build_divergence(
         if USE_MUSCL:
             return divergence_muscl(F, A_inv, phi, phi_face_bc, dirichlet_faces, neumann_faces, neumann_bc, mesh_data=mesh_data)
         return divergence_upwind(F, phi, phi_face_bc, dirichlet_faces, mesh_data=mesh_data)
-    return (
-        divergence_SOU,
-        divergence_advection,
-        divergence_cubista,
-        divergence_muscl,
-        divergence_upwind,
-        neighbour_bounds,
-        venkatakrishnan_limiter,
-    )
+    return (divergence_SOU, divergence_advection, divergence_cubista, divergence_muscl, divergence_upwind, neighbour_bounds,
+            venkatakrishnan_limiter,)
 
 
-def build_stress_divergence(
-    Ncells,
-    Nfaces,
-    PSEUDO_2D,
-    coupled_boundary,
-    jnp,
-    mesh_jit,
-    tau_stress,
-    tensor_boundary,
-):
+def build_stress_divergence(Ncells, Nfaces, PSEUDO_2D, coupled_boundary, jnp, mesh_jit, tau_stress, tensor_boundary):
     @mesh_jit
     def div_tau(Psi, A, *, mesh_data=None):
         """Conservative divergence of linearly interpolated physical polymer stress."""
@@ -426,6 +393,4 @@ def build_stress_divergence(
         integrated_face_traction = jnp.einsum("fij,fj->fi", face_stress, face_area_vectors)
         cell_stress_divergence = (mesh_data["face_divergence"] @ integrated_face_traction) / mesh_data["cell_volumes"][:, None]
         return cell_stress_divergence[:, 0], cell_stress_divergence[:, 1], cell_stress_divergence[:, 2]
-    return (
-        div_tau,
-    )
+    return (div_tau,)
