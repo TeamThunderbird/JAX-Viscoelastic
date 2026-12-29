@@ -285,7 +285,7 @@ from src.gradient.gradient import build_gradient
     Ncells, Nfaces, PSEUDO_2D, coupled_boundary, cuda_gauss, cuda_gradient_hessian, cuda_wls, jax, jnp, mesh_jit, pressure_gradient,
     same_velocity_operator, velocity_boundary_value)
 
-from src.autodiff.autodiff import build_initial_derivative_rules
+from src.autodiff.autodiff_code.autodiff import build_initial_derivative_rules
 (compactPressureAD, compactPressureBackward, compactPressureForward, compactPressureResidual, coupledPressureCorrectionValues, gradientCUDAJVP,
  implicit_backward, quadratic_wls_coefficientsCUDAJVP,) = build_initial_derivative_rules(
     STOKES_FLOW, adjoint_pressure_preconditioner, compactPressureNative, gmres, gradientCUDA, gradientJAX, jax, jnp, mesh_jit,
@@ -323,7 +323,7 @@ build_native_momentum_solves = import_module('src.momentum and pressure.momentum
     gmres, helmholtz_preconditioner, jax, jnp, lhs_operator_ars, mesh_jit, momentum_viscosity, normalise_pressure, operators, pack_state,
     pressure_gradient, reconstruct_F, unpack_state, velocity_flux_linear)
 
-from src.autodiff.autodiff import build_fluid_derivative_rules
+from src.autodiff.autodiff_code.autodiff import build_fluid_derivative_rules
 (coupledPressureCorrectionAD, coupledPressureCorrectionBackward, coupledPressureCorrectionForward, coupledPressureCorrectionResidual,
  faceStageResidual, laplacian_quadraticCUDAJVP, solveFaceStageAD, solveFaceStageBackward, solveFaceStageForward,) = build_fluid_derivative_rules(
     STOKES_FLOW, adjoint_correction_preconditioner, adjoint_fluid_preconditioner, correction_operator, coupledPressureCorrectionNative,
@@ -373,7 +373,7 @@ from src.preconditioners.preconditioners import build_steady_preconditioners
 build_face_momentum_setup = import_module('src.momentum and pressure.momentum and pressure').build_face_momentum_setup
 (buildFaceMomentum,) = build_face_momentum_setup(Ncells, Re, coupled_boundary, jnp, np, sp, steady_csr)
 
-from src.autodiff.autodiff import build_polymer_derivative_rules
+from src.autodiff.autodiff_code.autodiff import build_polymer_derivative_rules
 (implicitPolymerAD, implicitPolymerBackward, implicitPolymerForward, logRelaxationJVP, logTensorJVP, matrixExpJVP, polymerReactionJVP,
  polymerStageResidual, polymerStretchJVP, polymerValuesJVP, stokesPolymerStageBackward, stokesPolymerStageResidual,) = build_polymer_derivative_rules(
     DEFAULT_PARAMETERS, Ncells, adjoint_fluid_preconditioner, expDerivative, explicitMomentum, gradient, implicitPolymerNative,
@@ -385,7 +385,7 @@ from src.polymer.polymer import build_implicit_polymer_stages
     CORRECTION_RTOL, ENABLE_BACKPROP, POLYMER_MAX_PICARD, explicitMomentum, gradient, implicitPolymerAD, implicitPolymerNative, jax, jnp,
     mesh_jit, pack_state, polymerMatrix, polymerRhs, polymerValues, stokesFluidStage, stokesStageMomentum)
 
-from src.autodiff.autodiff import build_coupled_stage_derivative
+from src.autodiff.autodiff_code.autodiff import build_coupled_stage_derivative
 (stokesPolymerStageAD, stokesPolymerStageForward,) = build_coupled_stage_derivative(jax, stokesPolymerStageBackward, stokesPolymerStageNative)
 
 from src.polymer.polymer import build_stokes_polymer_stage
