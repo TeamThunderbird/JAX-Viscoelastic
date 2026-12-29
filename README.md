@@ -26,14 +26,42 @@ Visualised in ParaView.
 | Polymer formulation | Log-conformation with optional MAD diffusion |
 | Spatial reconstruction | Quadratic weighted least squares |
 | Advection | Upwind, SOU, MUSCL and CUBISTA |
-| Time integration | ARS(2,2,2) |
+| Time integration | ARS(2,2,2) with explicit or implicit polymer integration |
 | Pressure–velocity coupling | Ham–Iaccarino pressure correction and Oliveira face momentum coupling |
 | Linear solvers | Iterative sparse solves and AMG pressure preconditioning |
-| Simulation modes | Transient and steady |
+| Simulation modes | Transient, Stokes and steady |
 | Automatic differentiation | Custom implicit adjoints and analytical tensor derivatives |
-| Execution | JAX, GPU acceleration and 64-bit arithmetic |
+| Execution | JAX, custom C++/CUDA backend for select operations and 64-bit arithmetic |
 
 Momentum convection can be disabled while retaining transient inertia. Meshes can be supplied nondimensionally or scaled using a reference length.
+
+## Simulation modes
+
+- **Transient flow:** Retains temporal inertia and momentum convection.
+- **Transient flow without momentum convection:** Retains temporal inertia while neglecting convective inertia.
+- **Stokes flow:** Neglects both temporal and convective inertia while retaining time-dependent polymer dynamics.
+- **Steady flow:** Direct steady-state solution using Newton–Krylov iteration.
+
+Both explicit and implicit polymer integration are supported, with iterative fluid–polymer coupling for implicit Stokes simulations.
+
+## CUDA backend
+
+Selected computationally expensive operations are implemented
+using custom C++/CUDA kernels and integrated with JAX through
+its foreign function interface (FFI).
+
+These include:
+
+- Symmetric tensor eigendecomposition and matrix exponentiation.
+- Log-conformation source terms.
+- Weighted least-squares reconstruction.
+- Gradient and Hessian evaluation.
+- Face-to-cell accumulation.
+- Gauss gradient evaluation.
+- Diffusive flux evaluation.
+
+The CUDA backend accelerates the existing numerical formulation
+while retaining compatibility with automatic differentiation.
 
 ## Validation
 
@@ -44,7 +72,7 @@ Momentum convection can be disabled while retaining transient inertia. Meshes ca
 | [Lid-driven cavity](validation/03_lid_driven_cavity_2d/) | Published viscoelastic cavity results | Complete |
 | [Newtonian cylinder](validation/05_newtonian_cylinder/) | Drag and vortex shedding | Complete |
 | [Confined cylinder](validation/06_oliveira_cylinder/) | Oliveira benchmark | Complete |
-| [Differentiability](validation/07_differentiability/) | Gradient verification and synthetic parameter recovery | Complete for the tested transient configuration |
+| [Differentiability](validation/07_differentiability/) | Gradient verification and synthetic parameter recovery | Verified for selected transient and Stokes configurations |
 | [Cylinder mesh convergence](validation/04_cylinder_mesh_convergence/) | Mesh-refinement study | Pending |
 
 Case settings, comparisons and results are provided in the corresponding validation directories.
@@ -104,17 +132,22 @@ The numerical sections and their mathematical descriptions are organised under `
 - Polymer transport and log-conformation.
 - Momentum and pressure coupling.
 - Time integration and steady solving.
+- Custom C++/CUDA computational backend.
 - Automatic differentiation.
 
 ## Project status
 
 The core solver implementation is established and has been tested across channel flow, lid-driven cavity, planar contraction, single-cylinder and double-cylinder geometries, using planar and three-dimensional meshes.
 
-Automatic differentiation has been verified against finite differences, with synthetic recovery of Wi demonstrated in a transient channel case. Validation results apply to the configurations tested.
+Automatic differentiation infrastructure is implemented for transient and Stokes simulations, with derivatives verified against finite differences in selected configurations. Synthetic recovery of Wi has been demonstrated in a transient channel case. Broader verification and inverse modelling applications remain under development.
 
 Development is continuing on:
 
-- Additional explicit time-integration options, including RK2 and RK3.
+Development is continuing on:
+
+- Additional explicit time-integration options.
+- Extended validation of three-dimensional viscoelastic flows.
+- Gradient-based inverse modelling and parameter estimation.
 - Documentation and example organisation.
 - Verification of installation and execution from a fresh clone.
 
