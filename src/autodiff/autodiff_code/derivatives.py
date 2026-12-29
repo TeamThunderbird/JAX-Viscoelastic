@@ -6,7 +6,7 @@ from jax.scipy.sparse.linalg import gmres
 def implicit_backward(residual, z, x, g, M=None, *, return_status=False):
     #Differentiate the converged equation, rather than its solver iterations.
     _, pull_z = jax.vjp(lambda z: residual(z, x), z)
-    inverse = (lambda v: v) if M is None else M
+    inverse = (lambda cached_velocity_correction: cached_velocity_correction) if M is None else M
 
     #Right preconditioning: solve R_z.T @ M(y) = g, then recover the adjoint.
     y, _ = gmres(lambda y: pull_z(inverse(y))[0], g,
