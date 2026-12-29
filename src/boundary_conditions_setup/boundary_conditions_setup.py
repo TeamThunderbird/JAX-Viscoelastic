@@ -1,32 +1,8 @@
 # Numerical functions and setup moved from the supplied solver.
 
-def build_boundaries(
-    INLET_RAMP_TIME,
-    LID_DRIVEN,
-    Nfaces,
-    PRESSURE_DRIVEN,
-    PSEUDO_2D,
-    USE_PARABOLIC_INLET,
-    Uin,
-    Vin,
-    Win,
-    cylinder_faces,
-    face_centroids,
-    face_entries,
-    inlet_faces,
-    is_connected,
-    jax,
-    jnp,
-    lid_faces,
-    normals_oriented_unit,
-    np,
-    outlet_faces,
-    periodic_faces,
-    points,
-    slip_faces,
-    symmetry_faces,
-    wall_faces,
-):
+def build_boundaries(INLET_RAMP_TIME, LID_DRIVEN, Nfaces, PRESSURE_DRIVEN, PSEUDO_2D, USE_PARABOLIC_INLET, Uin, Vin, Win, cylinder_faces,
+    face_centroids, face_entries, inlet_faces, is_connected, jax, jnp, lid_faces, normals_oriented_unit, np, outlet_faces, periodic_faces,
+    points, slip_faces, symmetry_faces, wall_faces):
     known_faces = inlet_faces | outlet_faces | wall_faces | cylinder_faces | slip_faces | symmetry_faces | periodic_faces | lid_faces
     if np.any(np.asarray((~is_connected) & ~known_faces)):
         raise ValueError("Unclassified boundary faces; define their physical tags before solving.")
@@ -151,30 +127,7 @@ def build_boundaries(
     # Derive log-conformation from the same A_bc so material BCs stay consistent.
     psi_bc = jnp.zeros((Nfaces, 9), dtype=A_bc.dtype)
     # ================= END CENTRAL BOUNDARY DEFINITIONS =================
-    return (
-        A_bc,
-        coupled_boundary,
-        impermeable_bc,
-        inlet_profile,
-        inlet_velocity,
-        lid_profile,
-        p_bc,
-        pressure_dirichlet_faces,
-        pressure_has_nullspace,
-        pressure_neumann_faces,
-        psi_bc,
-        psi_dirichlet_faces,
-        psi_neumann_faces,
-        slip_faces,
-        symmetry_faces,
-        tau_dirichlet_faces,
-        tau_neumann_faces,
-        tensor_symmetry_odd,
-        tilted_faces,
-        u_bc,
-        v_bc,
-        velocity_bcs,
-        velocity_dirichlet_faces,
-        velocity_neumann_faces,
-        w_bc,
-    )
+    return (A_bc, coupled_boundary, impermeable_bc, inlet_profile, inlet_velocity, lid_profile, p_bc, pressure_dirichlet_faces,
+            pressure_has_nullspace, pressure_neumann_faces, psi_bc, psi_dirichlet_faces, psi_neumann_faces, slip_faces, symmetry_faces,
+            tau_dirichlet_faces, tau_neumann_faces, tensor_symmetry_odd, tilted_faces, u_bc, v_bc, velocity_bcs, velocity_dirichlet_faces,
+            velocity_neumann_faces, w_bc,)
