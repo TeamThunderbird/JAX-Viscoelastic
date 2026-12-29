@@ -150,5 +150,3 @@ Development is continuing on:
 - Gradient-based inverse modelling and parameter estimation.
 - Documentation and example organisation.
 - Verification of installation and execution from a fresh clone.
-
-The source implementation is substantially complete, while the documentation and setup instructions are still being refined.
