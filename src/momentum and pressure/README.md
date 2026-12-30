@@ -147,8 +147,7 @@ time-dependent.
 and continuity:
 
 $$
-0 = -\nabla p + \nabla^2\mathbf{U}
-+ \frac{1-\beta}{Wi}\nabla\cdot\boldsymbol{\tau}
+0 = -\nabla p + \beta\nabla^2\mathbf{U} + \frac{1-\beta}{Wi}\nabla\cdot\boldsymbol{\tau}
 $$
 
 $$
