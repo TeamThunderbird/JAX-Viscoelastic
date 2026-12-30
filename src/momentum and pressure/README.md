@@ -1,4 +1,4 @@
-# Momentum, pressure and ARS222
+# Momentum, Pressure and Time Integration
 
 The equations below use the function and variable names in the code. Repeated `mesh_data=mesh_data` arguments are omitted for readability.
 
@@ -14,7 +14,11 @@ The equations below use the function and variable names in the code. Repeated `m
 | Polymer advection, stretching and relaxation with `USE_IMPLICIT_POLYMER=True` | Implicit in log-conformation, with the stage velocity and flux held fixed |
 | Polymer with `USE_IMPLICIT_POLYMER=False` | Explicit advection/stretching and optional diffusion; implicit relaxation |
 
-The momentum and polymer solves are performed in sequence. The implicit polymer solve does not simultaneously re-solve velocity or pressure.
+The table above describes the transient momentum formulation
+(`STOKES_FLOW=False`). Momentum and polymer solves are performed
+sequentially. With `STOKES_FLOW=True` and
+`USE_IMPLICIT_POLYMER=True`, the momentum and polymer equations
+are iteratively coupled within each implicit stage.
 
 ## Momentum right-hand sides
 
@@ -132,6 +136,40 @@ tau2 = tau_stress(A2, L, i)
 When implicit polymer is disabled, `fene_stage1` and `fene_stage2` supply the polymer fields instead. Their explicit contributions use the preceding available velocity and flux; their relaxation remains implicit.
 
 When Oliveira is disabled, `advanceStages` uses `momentum_predictor` and `coupled_pressure_correction` instead of `solveFaceStage`. Both stages retain the same explicit force weights and implicit size `h`; the pressure correction uses `pressure_step=h` in stage 1 and `pressure_step=dt` in stage 2. When both switches are disabled, `timestep` uses the retained `momentum_stage` path.
+
+## Stokes flow
+
+With `STOKES_FLOW=True`, both the momentum time derivative and
+momentum convection are removed. The polymer evolution remains
+time-dependent.
+
+`stokesFluidStage` solves the instantaneous momentum balance
+and continuity:
+
+$$
+0 = -\nabla p + \nabla^2\mathbf{U}
++ \frac{1-\beta}{Wi}\nabla\cdot\boldsymbol{\tau}
+$$
+
+$$
+\nabla\cdot\mathbf{U}=0
+$$
+
+The existing discrete stress-velocity stabilisation is retained.
+With Oliveira enabled, `steadyFace` supplies the algebraic face
+momentum balance. Otherwise, the cell-velocity pressure correction
+formulation is used.
+
+`advanceStokesStages` advances the polymer using ARS222. With
+implicit polymer enabled, `stokesPolymerStageNative` iterates
+between the fluid and polymer solves within each stage until
+the coupled momentum residual satisfies `CORRECTION_RTOL`.
+
+The polymer forcing is updated between successive iterations
+using Aitken relaxation.
+
+With implicit polymer disabled, the fluid balance is solved
+using the available stage polymer stress.
 
 ## Oliveira face momentum
 
