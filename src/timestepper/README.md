@@ -1,10 +1,14 @@
 # Timestepper
 
-`timestepper.py` contains `timestep`, `advanceStages`, `adaptive_dt` and `accept_or_reject`. The expressions below use the names in the code. Repeated `mesh_data=mesh_data` arguments are omitted.
+`timestepper.py` contains `timestep`, `advanceStages`, `advanceStokesStages`, `adaptive_dt` and `accept_or_reject`. The expressions below use the names in the code. Repeated `mesh_data=mesh_data` arguments are omitted.
 
 ## Stage selection and splitting
 
-`timestep` calls `advanceStages` when `USE_OLIVEIRA` or `USE_IMPLICIT_POLYMER` is enabled. Otherwise it uses the retained `momentum_stage` path and recovers endpoint pressure afterwards.
+With `STOKES_FLOW=True`, `timestep` calls `advanceStokesStages`, which removes momentum inertia while retaining time-dependent polymer evolution.
+
+Otherwise, `timestep` calls `advanceStages` when `USE_OLIVEIRA` or `USE_IMPLICIT_POLYMER` is enabled. When both switches are disabled, it uses the retained `momentum_stage` path and recovers endpoint pressure afterwards.
+
+For the transient momentum formulation:
 
 | Contribution | Treatment |
 |---|---|
@@ -14,7 +18,7 @@
 | `implicitPolymer` | Implicit log-conformation update with the supplied stage velocity and flux held fixed |
 | `fene_stage1`, `fene_stage2` | Alternative explicit transport/stretching and optional diffusion, with implicit relaxation |
 
-The fluid and polymer stages are sequential, not one simultaneous nonlinear solve.
+The transient fluid and polymer stages are sequential. In the implicit Stokes formulation, the fluid and polymer equations are iteratively coupled within each stage.
 
 ## ARS222 stages
 
@@ -85,13 +89,35 @@ When implicit polymer is disabled, `fene_stage1` and `fene_stage2` supply the po
 
 When Oliveira is disabled, the fluid stages use `momentum_predictor` followed by `coupled_pressure_correction`. The prescribed viscosity boundary lifts are included in each predictor. The pressure intervals are `h` for stage 1 and `dt` for stage 2.
 
+## Stokes stages
+
+`advanceStokesStages` retains the ARS222 polymer integration but replaces the transient momentum stages with instantaneous momentum and continuity solves.
+
+With implicit polymer enabled, the stage equations are
+
+```math
+P_1=P_0+hH(P_1,U_1,F_1)
+```
+
+```math
+P_2=P_0+(1-\gamma)dtH_1+hH(P_2,U_2,F_2)
+```
+
+`stokesPolymerStageNative` iterates between `stokesFluidStage` and the implicit polymer solve within each stage. The polymer forcing is updated using Aitken relaxation, and convergence is checked against the coupled momentum residual using `CORRECTION_RTOL`.
+
+With implicit polymer disabled, `fene_stage1` and `fene_stage2` advance the polymer, with the instantaneous fluid balance solved using the available stage stress.
+
+Both Oliveira and the cell-velocity pressure correction formulation are supported.
+
 ## Endpoint state
 
-`recoverFacePressure` recovers endpoint pressure after the final polymer update. Without Oliveira, `recover_pressure` supplies it instead. This pressure is distinct from the stored stage-pressure combination `Q2`.
+For transient momentum, `recoverFacePressure` recovers endpoint pressure after the final polymer update. Without Oliveira, `recover_pressure` supplies it instead. This pressure is distinct from the stored stage-pressure combination `Q2`.
+
+For Stokes flow, the final stage directly supplies the endpoint velocity, pressure and conservative flux.
 
 The returned state contains the updated velocity, endpoint pressure, conservative flux, log-conformation, conformation, stress, eigendecomposition, correction warm start, time and pressure history. Oliveira also retains `W2`.
 
-Returned diagnostics include both polymer-stage checks, extensibility information and fluid-solve status. Endpoint-pressure success is included in the final fluid status.
+Returned diagnostics include both polymer-stage checks, extensibility information and fluid-solve status. Failed coupled stages are included in the timestep acceptance checks.
 
 ## Adaptive timestep
 
@@ -107,6 +133,8 @@ dt_cfl = CFL_max/jnp.maximum(cfl_rate_max, 1e-12)
 ```
 
 Without elastic CFL, `cfl_rate_max` is the same rate as `advection_rate_max`.
+
+Elastic CFL is automatically disabled when `STOKES_FLOW=True`.
 
 With `USE_ELASTIC_CFL=True`, the wave-speed estimate is
 
@@ -176,4 +204,3 @@ dt_retry = jnp.maximum(dt_step*reduction, 1e-12)
 ```
 
 The function returns `accept`, `dt_retry`, `lambda_growth` and `gap_ratio`; it does not change either state.
-
