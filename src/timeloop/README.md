@@ -1,6 +1,12 @@
 # Main time loop
 
-`time_loop.py` contains the existing `scan_active`, `scan_attempt`, `scan_run` and `scan_record_history` functions. Numerical stepping is performed by `timestep`; this module controls attempts, retries, diagnostics and saving.
+`time_loop.py` contains `scan_active`, `scan_attempt`, `scan_run` and `scan_record_history`. Numerical stepping is performed by `timestep`; this module controls attempts, retries, diagnostics and saving.
+
+## Execution modes
+
+With `DYNAMIC_LOOP=True`, the solver uses adaptive timestep selection, trial-state acceptance checks, automatic retries, diagnostics and scheduled snapshots.
+
+With `DYNAMIC_LOOP=False`, `fixed_run` advances the solution using `FIXED_DT` and `FIXED_STEPS`, without the adaptive driver's intermediate reporting and snapshot callbacks.
 
 ## Loop state
 
@@ -25,7 +31,9 @@ state_new, diagnostics = timestep(state_old, i, dt_step)
 
 The final step is shortened to reach `t_end`.
 
-`accept_or_reject` checks final conformation growth and extensibility. The loop also requires a finite positive first-stage gap, both polymer-stage success flags and both fluid success flags. The final fluid flag includes endpoint-pressure recovery.
+`accept_or_reject` checks final conformation growth and extensibility. The loop also requires a finite positive first-stage gap, both polymer-stage success flags and both fluid success flags.
+
+For transient momentum, the final fluid flag includes endpoint-pressure recovery. For implicit Stokes flow, the stage success flags include convergence of the iterative fluid-polymer coupling.
 
 When `USE_GAP_RATIO_REJECTION` is enabled, the first-stage gap ratio must be at least `0.25` and also limits the retry timestep.
 
@@ -68,9 +76,8 @@ CFL = 0.5*dt_step*flux_sum/cell_volumes
 
 `flux_sum` is the sum of absolute active face fluxes adjacent to each cell, counting each periodic connection once. This reported CFL uses the transported volume flux; the optional elastic contribution belongs to the timestep proposal in `adaptive_dt`.
 
-An ordered callback sends scalar diagnostics to `scan_record_history`. It appends the accepted time, timestep, maximum absolute velocity components, maximum absolute pressure, maximum absolute divergence, maximum conformation trace and maximum CFL to the existing history lists.
+An ordered callback sends scalar diagnostics to `scan_record_history`. It appends the accepted time, timestep, maximum absolute velocity components, maximum absolute pressure, maximum absolute divergence, maximum conformation trace and maximum CFL to the history lists.
 
 Printing follows `REPORT_INTERVAL` and also reports extensibility gaps, FENE factor, eigenvalue bounds and timestep proposals. The printed `u`, `v` and `w` are absolute component maxima.
 
 `report_time` and `report_step` retain the reporting clock between callbacks. The printed step time is elapsed reporting time divided by the number of accepted steps since the previous report.
-
