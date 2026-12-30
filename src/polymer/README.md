@@ -7,9 +7,7 @@
 The solver stores the logarithm of the conformation tensor:
 
 $$
-\boldsymbol{\Psi}=\log\mathbf A,
-\qquad
-\mathbf A=\exp\boldsymbol{\Psi}.
+\boldsymbol{\Psi}=\log\mathbf A,\qquad\mathbf A=\exp\boldsymbol{\Psi}.
 $$
 
 `polymerMatrix` and `polymerVector` convert between a symmetric tensor and its six independent components: **xx, yy, zz, xy, xz, yz**.
@@ -59,9 +57,7 @@ $$
 `tau_stress` calculates
 
 $$
-f=\frac{L^2-3}{L^2-\mathrm{tr}(\mathbf A)},
-\qquad
-\boldsymbol{\tau}=f\mathbf A-\mathbf I.
+f=\frac{L^2-3}{L^2-\mathrm{tr}(\mathbf A)},\qquad\boldsymbol{\tau}=f\mathbf A-\mathbf I.
 $$
 
 `L` controls finite extensibility. The denominator is bounded below by `eps`.
@@ -74,11 +70,13 @@ $$
 \frac{1-\beta}{Re\,Wi}.
 $$
 
+For Stokes flow, `Re` is set to unity following removal of momentum inertia.
+
 ## Polymer stress divergence
 
-`div_tau` reconstructs polymer stress at faces using the existing quadratic reconstruction, including its gradient, Hessian and face-area averaging terms.
+`div_tau` calculates polymer stress from the conformation tensor and linearly interpolates it to connected faces using `interp_weight`.
 
-At connected faces, the owner and neighbour reconstructions are blended using `interp_weight`. A single face stress is shared by both cells.
+A single face stress is shared by the owner and neighbour cells.
 
 The divergence theorem gives the polymer force:
 
@@ -88,7 +86,7 @@ The divergence theorem gives the polymer force:
 
 `Sf` contains the oriented face area vectors. `face_divergence` sums the face tractions with opposite signs for the owner and neighbour. Internal contributions therefore cancel in the global force balance.
 
-At prescribed material boundaries, face stress is calculated from `A_bc`. Other boundaries use the owner-side quadratic reconstruction with the existing boundary constraints. Unconstrained walls receive no prescribed polymer value or normal derivative.
+At prescribed material boundaries, face stress is calculated from `A_bc`. Other boundaries use the owner-cell stress.
 
 Symmetry uses the existing tensor reflection treatment. Pseudo-2D excludes the extrusion-direction contribution.
 
@@ -100,11 +98,13 @@ With `USE_IMPLICIT_POLYMER=True`, `implicitPolymer` solves
 \boldsymbol{\Psi}_{\mathrm{stage}}-\boldsymbol{\Psi}_{\mathrm{known}}-h\,\mathbf{RHS}(\boldsymbol{\Psi}_{\mathrm{stage}})=0.
 ```
 
-The timestepper supplies the known tensor and stage size `h`. Velocity, velocity gradient and face flux remain fixed during the polymer solve.
+The timestepper supplies the known tensor and stage size `h`. Velocity, velocity gradient and face flux remain fixed during each individual polymer solve.
+
+With `STOKES_FLOW=True`, the implicit polymer solve is embedded within the iterative fluid-polymer coupling at each ARS222 stage.
 
 Picard iterations update the transport linearisation and optional diffusion contribution. Inner Newton iterations use right-preconditioned GMRES with local reaction blocks.
 
-`polymerJacobian` differentiates relaxation analytically and stretching by central differences.
+`polymerJacobian` constructs the local 6×6 reaction Jacobian using the analytical JVP of `polymerReaction`. Both stretching and relaxation derivatives are evaluated analytically.
 
 The line search checks residual reduction, finite positive conformation eigenvalues and trace below `L²`. Convergence uses `POLYMER_ATOL` and `POLYMER_RTOL`; iteration limits use `POLYMER_MAX_PICARD` and `POLYMER_MAX_NEWTON`.
 
